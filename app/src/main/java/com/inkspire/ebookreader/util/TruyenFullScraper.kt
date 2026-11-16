@@ -54,7 +54,9 @@ object TruyenFullScraper {
 
     suspend fun fetchTOC(bookUrl: String): List<ScrapedChapterRef> = withContext(Dispatchers.IO) {
         val cleanUrl = bookUrl.trimEnd('/')
-        val firstPageUrl = "$cleanUrl/trang-1/"
+        // Page 1 is the book page itself. The site answers "/trang-1/" with a 301 to the book page over plain http,
+        // which Android's cleartext policy blocks, so it is never requested.
+        val firstPageUrl = "$cleanUrl/"
 
         val firstDoc = Jsoup.connect(firstPageUrl).userAgent(USER_AGENT).timeout(30000).get()
         val totalPages = parseChapterTotalPages(firstDoc)
