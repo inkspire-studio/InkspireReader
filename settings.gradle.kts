@@ -26,5 +26,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Bookshelf3"
+rootProject.name = "Inkspire Reader"
 include(":app")
