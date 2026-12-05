@@ -164,7 +164,9 @@ fun LibraryScreen(
             onClick = {
                 specialIntent = "null"
                 onAction(LibraryAction.ChangeFabExpandState(false))
-                importBookLauncher.launch(arrayOf("application/vnd.comicbook+zip", "application/octet-stream"))
+                importBookLauncher.launch(
+                    arrayOf("application/vnd.comicbook+zip", "application/x-cbz", "application/zip", "application/octet-stream")
+                )
             }
         ),
         MiniFabItem(

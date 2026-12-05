@@ -16,7 +16,6 @@ Owed but not planned. Delete an entry in the commit that fixes it.
 
 ## Import and export
 
-- **CBZ files can be greyed out in the picker.** Android can label them `application/x-cbz`, which the Library's filter leaves out.
 - **EPUB export probably misses images.** `EPUBExportWorker` looks for the old `.capstone.bookshelf/files/` path.
 - **Stylesheet formatting is not imported.** Italics or bold set through a CSS class come through as plain text.
 - **Books imported before the parser rewrite keep their old mistakes** until they are imported again.
