@@ -3,9 +3,11 @@ package com.inkspire.ebookreader.ui.bookcontent.root
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.inkspire.ebookreader.common.UiState
+import com.inkspire.ebookreader.domain.model.Book
 import com.inkspire.ebookreader.domain.model.Chapter
 import com.inkspire.ebookreader.domain.usecase.BookContentUseCase
 import com.inkspire.ebookreader.util.HighlightUtil
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,11 +23,16 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class BookContentDataViewModel(
     private val bookId: String,
     private val bookContentUseCase: BookContentUseCase
 ): ViewModel() {
+    companion object {
+        private const val KEPT_CHAPTER_DISTANCE = 3
+    }
+
     private val _state = MutableStateFlow(BookContentDataState())
     val state: StateFlow<BookContentDataState> = _state.stateIn(
         scope = viewModelScope,
@@ -37,47 +44,53 @@ class BookContentDataViewModel(
     )
     val events: SharedFlow<BookContentDataEvent> = _events.asSharedFlow()
 
+    /** The collector of each chapter in [BookContentDataState.chapterStates], so a chapter is loaded once. */
+    private val chapterJobs = mutableMapOf<Int, Job>()
+
     init {
         bookContentUseCase.getBookAsFlow(bookId)
-            .map { book ->
-                if (book == null) {
-                    _state.update { it.copy(bookState = UiState.Empty) }
-                } else {
-                    _state.update { it.copy(bookState = UiState.Success { book }) }
-                }
-            }
+            .distinctUntilChanged { old, new -> old?.withoutProgress() == new?.withoutProgress() }
             .onStart {
                 _state.update { it.copy(bookState = UiState.Loading) }
+            }
+            .onEach { book ->
+                _state.update { it.copy(bookState = if (book == null) UiState.Empty else UiState.Success { book }) }
             }
             .catch { exception ->
                 _state.update { it.copy(bookState = UiState.Error(exception)) }
             }
-            .distinctUntilChanged()
             .launchIn(viewModelScope)
 
         bookContentUseCase.getTableOfContentAsFlow(bookId)
-            .map { tableOfContents ->
-                if (tableOfContents.isEmpty()) {
-                    _state.update { it.copy(tableOfContentState = UiState.Empty) }
-                } else {
-                    _state.update { it.copy(tableOfContentState = UiState.Success { tableOfContents }) }
-                }
-            }
+            .distinctUntilChanged()
             .onStart {
                 _state.update { it.copy(tableOfContentState = UiState.Loading) }
+            }
+            .onEach { tableOfContents ->
+                _state.update {
+                    it.copy(
+                        tableOfContentState = if (tableOfContents.isEmpty()) UiState.Empty else UiState.Success { tableOfContents }
+                    )
+                }
             }
             .catch { exception ->
                 _state.update { it.copy(tableOfContentState = UiState.Error(exception)) }
             }
-            .distinctUntilChanged()
             .launchIn(viewModelScope)
     }
+
+    /**
+     * The book as the reader shows it. Reading progress is saved to the same row on every paragraph scrolled past, and the
+     * reader takes its starting position from the row only once, so a progress change must not count as a new book.
+     */
+    private fun Book.withoutProgress(): Book = copy(currentChapter = 0, currentParagraph = 0, isRecentRead = 0)
 
     fun onAction(action: BookContentDataAction) {
         when(action) {
             is BookContentDataAction.LoadChapter -> {
-                if (_state.value.chapterStates[action.index] is UiState.Success) return
-                bookContentUseCase.getChapterContentFlow(bookId, action.index)
+                releaseChaptersFarFrom(action.index)
+                if (chapterJobs[action.index]?.isActive == true) return
+                chapterJobs[action.index] = bookContentUseCase.getChapterContentFlow(bookId, action.index)
                     .map { chapter ->
                         if (chapter == null) UiState.Empty else UiState.Success { chapter }
                     }
@@ -179,6 +192,19 @@ class BookContentDataViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Stops watching, and forgets, the chapters more than [KEPT_CHAPTER_DISTANCE] away from [index]. The pager composes one
+     * page beyond each visible one, so mid-swipe four pages in a row are composed, each asking for its own chapter once:
+     * three either side of the latest request keeps every composed page loaded. A smaller distance would leave a composed
+     * page loading forever, since it does not ask again.
+     */
+    private fun releaseChaptersFarFrom(index: Int) {
+        val far = chapterJobs.keys.filter { abs(it - index) > KEPT_CHAPTER_DISTANCE }
+        if (far.isEmpty()) return
+        far.forEach { chapterJobs.remove(it)?.cancel() }
+        _state.update { it.copy(chapterStates = it.chapterStates - far.toSet()) }
     }
 
     private fun updateChapterState(index: Int, state: UiState<Chapter>) {

@@ -120,7 +120,7 @@ fun BookChapterContent(
     var originalZoom by remember { mutableFloatStateOf(1f) }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(currentChapter) {
+    LaunchedEffect(currentChapter()) {
         dataVM.onAction(BookContentDataAction.LoadChapter(currentChapter()))
     }
 
