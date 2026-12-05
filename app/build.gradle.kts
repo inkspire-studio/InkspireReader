@@ -75,6 +75,13 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        jniLibs {
+            // VieNeu-TTS is the only user of ONNX Runtime, and its phoneme library is built for arm64 only, so the runtime's
+            // copies for other ABIs would be dead weight.
+            excludes += listOf("lib/armeabi-v7a/libonnxruntime*.so", "lib/x86/libonnxruntime*.so", "lib/x86_64/libonnxruntime*.so")
+        }
+    }
 }
 
 dependencies {
@@ -148,6 +155,7 @@ dependencies {
 
     implementation(libs.slf4j.android)
     implementation(libs.jsoup)
+    implementation(libs.onnxruntime.android)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.compose.network)

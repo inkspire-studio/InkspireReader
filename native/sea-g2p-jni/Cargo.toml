@@ -1,0 +1,22 @@
+[package]
+name = "sea-g2p-jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Kotlin binding for sea-g2p, the Vietnamese text-to-phoneme library VieNeu-TTS is trained on. Built for Android with
+# build.sh; the output is committed under app/src/main/jniLibs so that building the app needs no Rust.
+[lib]
+name = "sea_g2p_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+sea-g2p-rs = { git = "https://github.com/pnnbao97/sea-g2p", tag = "v0.11.0", default-features = false }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "unwind"

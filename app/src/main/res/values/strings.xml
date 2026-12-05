@@ -79,4 +79,16 @@
     <string name="tts_engine">Engine</string>
     <string name="tts_engine_setting_title">Engine Setting</string>
     <string name="tts_voice_needs_internet">Needs internet</string>
+
+    <!-- VieNeu, the Vietnamese voice that runs on the phone -->
+    <string name="channel_voice_download_name">Voice download</string>
+    <string name="tts_engine_vieneu">VieNeu (on this phone)</string>
+    <string name="tts_vieneu_ready">Vietnamese. Works offline.</string>
+    <string name="tts_vieneu_download_fmt">Vietnamese. Tap to download (%1$d MB).</string>
+    <string name="tts_vieneu_downloading_fmt">Downloading… %1$d%%</string>
+    <string name="tts_vieneu_download_failed">The download failed. Tap to try again.</string>
+    <string name="notification_vieneu_downloading">Downloading the VieNeu voice</string>
+    <string name="notification_vieneu_progress_fmt">%1$d of %2$d MB</string>
+    <string name="result_vieneu_ready">The VieNeu voice is ready.</string>
+    <string name="result_vieneu_failed">The VieNeu voice could not be downloaded. Check the connection and try again.</string>
 </resources>

@@ -1,6 +1,5 @@
 package com.inkspire.ebookreader.ui.setting.tts
 
-import android.speech.tts.TextToSpeech
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -65,6 +64,8 @@ import com.inkspire.ebookreader.ui.bookcontent.tts.TTSPlaybackState
 import com.inkspire.ebookreader.ui.setting.tts.common.TTSSettingScreenType
 import com.inkspire.ebookreader.ui.setting.tts.composable.MyTTSEngineList
 import com.inkspire.ebookreader.ui.setting.tts.composable.MyTTSEngineSummary
+import com.inkspire.ebookreader.ui.setting.tts.composable.MyVieNeuEngineRow
+import com.inkspire.ebookreader.ui.setting.tts.composable.MyVieNeuVoiceList
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import java.util.Locale
@@ -82,8 +83,10 @@ fun TTSSetting(
 
     val ttsManager = koinInject<TTSManager>()
 
-    LaunchedEffect(state.voices, ttsState.ttsPreferences.locale, ttsState.ttsPreferences.voice) {
-        if (state.voices.isNotEmpty()) {
+    val usesVieNeu = ttsState.ttsPreferences.engine == TTSManager.VIENEU_ENGINE && state.vieNeuInstalled
+
+    LaunchedEffect(state.voices, ttsState.ttsPreferences.locale, ttsState.ttsPreferences.voice, usesVieNeu) {
+        if (!usesVieNeu && state.voices.isNotEmpty()) {
             val currentVoiceExists = state.voices.any { it.name == ttsState.ttsPreferences.voice }
 
             if (ttsState.ttsPreferences.voice.isBlank() || !currentVoiceExists) {
@@ -101,7 +104,7 @@ fun TTSSetting(
         }
     }
 
-    val selectedEngine = ttsState.ttsPreferences.engine.ifEmpty { state.systemDefaultEngine }
+    val selectedEngine = if (usesVieNeu) TTSManager.VIENEU_ENGINE else ttsState.ttsPreferences.engine.ifEmpty { state.systemDefaultEngine }
 
     var speedSliderValue by remember { mutableFloatStateOf(ttsState.ttsPreferences.speed) }
     var pitchSliderValue by remember { mutableFloatStateOf(ttsState.ttsPreferences.pitch) }
@@ -184,10 +187,13 @@ fun TTSSetting(
                                     modifier = Modifier
                                         .verticalScroll(rememberScrollState())
                                 ) {
-                                    if (state.engines.size > 1) {
+                                    if (state.engines.size > 1 || state.vieNeuSupported) {
                                         MyTTSEngineSummary(
-                                            engineLabel = state.engines
-                                                .find { it.name == selectedEngine }?.label ?: selectedEngine,
+                                            engineLabel = if (usesVieNeu) {
+                                                stringResource(R.string.tts_engine_vieneu)
+                                            } else {
+                                                state.engines.find { it.name == selectedEngine }?.label ?: selectedEngine
+                                            },
                                             stylingState = stylingState,
                                             onClick = {
                                                 viewModel.onAction(
@@ -196,63 +202,65 @@ fun TTSSetting(
                                             }
                                         )
                                     }
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp, bottom = 4.dp)
-                                            .border(
-                                                width = 1.dp,
-                                                color = stylingState?.stylePreferences?.textColor
-                                                    ?: MaterialTheme.colorScheme.outlineVariant,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clip(shape = RoundedCornerShape(8.dp)),
-                                    ) {
-                                        Row(
+                                    if (!usesVieNeu) {
+                                        Column(
                                             modifier = Modifier
-                                                .background(
-                                                    color = stylingState?.containerColor
-                                                        ?: MaterialTheme.colorScheme.surfaceVariant
-                                                )
-                                                .padding(8.dp)
                                                 .fillMaxWidth()
-                                                .clickable(
-                                                    indication = null,
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                ) {
-                                                    viewModel.onAction(
-                                                        TTSSettingAction.UpdateScreenType(
-                                                            TTSSettingScreenType.LANGUAGE_SETTING
-                                                        )
-                                                    )
-                                                },
+                                                .padding(top = 8.dp, bottom = 4.dp)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = stylingState?.stylePreferences?.textColor
+                                                        ?: MaterialTheme.colorScheme.outlineVariant,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .clip(shape = RoundedCornerShape(8.dp)),
                                         ) {
-                                            Icon(
-                                                imageVector = ImageVector.vectorResource(id = R.drawable.ic_setting),
-                                                contentDescription = null,
-                                                tint = stylingState?.stylePreferences?.textColor
-                                                    ?: MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Row(
+                                                modifier = Modifier
+                                                    .background(
+                                                        color = stylingState?.containerColor
+                                                            ?: MaterialTheme.colorScheme.surfaceVariant
+                                                    )
+                                                    .padding(8.dp)
+                                                    .fillMaxWidth()
+                                                    .clickable(
+                                                        indication = null,
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                    ) {
+                                                        viewModel.onAction(
+                                                            TTSSettingAction.UpdateScreenType(
+                                                                TTSSettingScreenType.LANGUAGE_SETTING
+                                                            )
+                                                        )
+                                                    },
+                                            ) {
+                                                Icon(
+                                                    imageVector = ImageVector.vectorResource(id = R.drawable.ic_setting),
+                                                    contentDescription = null,
+                                                    tint = stylingState?.stylePreferences?.textColor
+                                                        ?: MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Language",
+                                                    color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
+                                                )
+                                                Spacer(modifier = Modifier.weight(1f))
+                                                Icon(
+                                                    imageVector = ImageVector.vectorResource(id = R.drawable.ic_arrow_right),
+                                                    contentDescription = null,
+                                                    tint = stylingState?.stylePreferences?.textColor
+                                                        ?: MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                             Text(
-                                                text = "Language",
+                                                text = Locale.forLanguageTag(ttsState.ttsPreferences.locale).displayName,
+                                                modifier = Modifier.padding(8.dp),
                                                 color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
                                                 fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
                                             )
-                                            Spacer(modifier = Modifier.weight(1f))
-                                            Icon(
-                                                imageVector = ImageVector.vectorResource(id = R.drawable.ic_arrow_right),
-                                                contentDescription = null,
-                                                tint = stylingState?.stylePreferences?.textColor
-                                                    ?: MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
                                         }
-                                        Text(
-                                            text = Locale.forLanguageTag(ttsState.ttsPreferences.locale).displayName,
-                                            modifier = Modifier.padding(8.dp),
-                                            color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
-                                        )
                                     }
                                     Column(
                                         modifier = Modifier
@@ -396,59 +404,61 @@ fun TTSSetting(
                                                 ) ?: MaterialTheme.colorScheme.secondaryContainer,
                                             )
                                         )
-                                        Row(
-                                            modifier = Modifier
-                                                .padding(horizontal = 8.dp)
-                                                .fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = "Pitch",
-                                                color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
-                                            )
-                                            Text(
-                                                text = "%.2fx".format(pitchSliderValue),
-                                                color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
+                                        if (!usesVieNeu) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp)
+                                                    .fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Pitch",
+                                                    color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
+                                                )
+                                                Text(
+                                                    text = "%.2fx".format(pitchSliderValue),
+                                                    color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
+                                                )
+                                            }
+                                            Slider(
+                                                modifier = Modifier
+                                                    .padding(horizontal = 8.dp)
+                                                    .fillMaxWidth(),
+                                                value = pitchSliderValue,
+                                                onValueChange = { value ->
+                                                    pitchSliderValue = (value * 100).roundToInt() / 100f
+                                                },
+                                                onValueChangeFinished = {
+                                                    viewModel.onAction(
+                                                        TTSSettingAction.UpdatePitch(
+                                                            pitchSliderValue
+                                                        )
+                                                    )
+                                                },
+                                                valueRange = 0.5f..1.5f,
+                                                thumb = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(24.dp)
+                                                            .background(
+                                                                color = stylingState?.stylePreferences?.textColor
+                                                                    ?: MaterialTheme.colorScheme.primary,
+                                                                shape = CircleShape
+                                                            )
+                                                    )
+                                                },
+                                                colors = SliderDefaults.colors(
+                                                    activeTrackColor = stylingState?.stylePreferences?.textColor
+                                                        ?: MaterialTheme.colorScheme.primary,
+                                                    inactiveTrackColor = stylingState?.stylePreferences?.textColor?.copy(
+                                                        alpha = 0.5f
+                                                    ) ?: MaterialTheme.colorScheme.secondaryContainer,
+                                                )
                                             )
                                         }
-                                        Slider(
-                                            modifier = Modifier
-                                                .padding(horizontal = 8.dp)
-                                                .fillMaxWidth(),
-                                            value = pitchSliderValue,
-                                            onValueChange = { value ->
-                                                pitchSliderValue = (value * 100).roundToInt() / 100f
-                                            },
-                                            onValueChangeFinished = {
-                                                viewModel.onAction(
-                                                    TTSSettingAction.UpdatePitch(
-                                                        pitchSliderValue
-                                                    )
-                                                )
-                                            },
-                                            valueRange = 0.5f..1.5f,
-                                            thumb = {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(24.dp)
-                                                        .background(
-                                                            color = stylingState?.stylePreferences?.textColor
-                                                                ?: MaterialTheme.colorScheme.primary,
-                                                            shape = CircleShape
-                                                        )
-                                                )
-                                            },
-                                            colors = SliderDefaults.colors(
-                                                activeTrackColor = stylingState?.stylePreferences?.textColor
-                                                    ?: MaterialTheme.colorScheme.primary,
-                                                inactiveTrackColor = stylingState?.stylePreferences?.textColor?.copy(
-                                                    alpha = 0.5f
-                                                ) ?: MaterialTheme.colorScheme.secondaryContainer,
-                                            )
-                                        )
                                     }
                                 }
                             }
@@ -460,6 +470,20 @@ fun TTSSetting(
                                     stylingState = stylingState,
                                     onEngineClick = { engine ->
                                         viewModel.onAction(TTSSettingAction.UpdateEngine(engine.name))
+                                    },
+                                    vieNeu = if (state.vieNeuSupported) {
+                                        {
+                                            MyVieNeuEngineRow(
+                                                isSelected = usesVieNeu,
+                                                isInstalled = state.vieNeuInstalled,
+                                                downloadProgress = state.vieNeuDownloadProgress,
+                                                downloadFailed = state.vieNeuDownloadFailed,
+                                                stylingState = stylingState,
+                                                onClick = { viewModel.onAction(TTSSettingAction.PickVieNeu) }
+                                            )
+                                        }
+                                    } else {
+                                        null
                                     }
                                 )
                             }
@@ -520,7 +544,14 @@ fun TTSSetting(
                                 }
                             }
 
-                            TTSSettingScreenType.VOICE_SETTING -> {
+                            TTSSettingScreenType.VOICE_SETTING -> if (usesVieNeu) {
+                                MyVieNeuVoiceList(
+                                    voices = state.vieNeuVoices,
+                                    selectedVoice = ttsState.ttsPreferences.voice,
+                                    stylingState = stylingState,
+                                    onVoiceClick = { voice -> viewModel.onAction(TTSSettingAction.UpdateVieNeuVoice(voice)) }
+                                )
+                            } else {
                                 val filteredVoices = state.voices.filter {
                                     it.locale.toLanguageTag() == ttsState.ttsPreferences.locale
                                 }
@@ -623,7 +654,7 @@ fun TTSSetting(
                     if (!ttsState.isActivated) {
                         OutlinedButton(
                             onClick = {
-                                ttsManager.getTTS().speak("xin chào", TextToSpeech.QUEUE_FLUSH, null, "utteranceId")
+                                ttsManager.testVoice("xin chào")
                             },
                             border = BorderStroke(
                                 width = 1.dp,

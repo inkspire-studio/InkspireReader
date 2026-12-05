@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,6 +27,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.inkspire.ebookreader.R
+import com.inkspire.ebookreader.tts.vieneu.VieNeuModel
 import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 
 /**
@@ -90,8 +92,9 @@ fun MyTTSEngineSummary(
 }
 
 /**
- * The speech engines installed on the device, as Android lists them, with [selectedEngine] (a package name) marked. Picking
- * one only reports it: the caller stores it, and the engine is started from the stored preference.
+ * The speech engines installed on the device, as Android lists them, with [selectedEngine] (a package name) marked, and
+ * [vieNeu] below them when the phone can run it. Picking one only reports it: the caller stores it, and the engine is started
+ * from the stored preference.
  */
 @Composable
 fun MyTTSEngineList(
@@ -99,6 +102,7 @@ fun MyTTSEngineList(
     selectedEngine: String,
     stylingState: StylingState?,
     onEngineClick: (TextToSpeech.EngineInfo) -> Unit,
+    vieNeu: (@Composable () -> Unit)? = null,
 ) {
     val textColor = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant
     LazyColumn(modifier = Modifier.fillMaxWidth()) {
@@ -142,6 +146,84 @@ fun MyTTSEngineList(
                     )
                 }
             }
+        }
+        if (vieNeu != null) item(key = "vieneu") { vieNeu() }
+    }
+}
+
+/**
+ * VieNeu in the engine list: the Vietnamese voice that runs on the phone. Until its files are downloaded, tapping starts the
+ * download and the row shows its progress; once they are, tapping chooses it.
+ */
+@Composable
+fun MyVieNeuEngineRow(
+    isSelected: Boolean,
+    isInstalled: Boolean,
+    downloadProgress: Float?,
+    downloadFailed: Boolean,
+    stylingState: StylingState?,
+    onClick: () -> Unit,
+) {
+    val textColor = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant
+    val fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily)
+    Row(
+        modifier = Modifier
+            .then(
+                if (isSelected) {
+                    Modifier.background(
+                        color = stylingState?.textBackgroundColor ?: MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .fillMaxWidth()
+            .padding(4.dp)
+            .clickable(
+                enabled = downloadProgress == null,
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = onClick
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(4.dp)
+                .weight(1f)
+        ) {
+            Text(text = stringResource(R.string.tts_engine_vieneu), color = textColor, fontFamily = fontFamily)
+            Text(
+                text = when {
+                    downloadProgress != null ->
+                        stringResource(R.string.tts_vieneu_downloading_fmt, (downloadProgress * 100).toInt())
+                    isInstalled -> stringResource(R.string.tts_vieneu_ready)
+                    downloadFailed -> stringResource(R.string.tts_vieneu_download_failed)
+                    else -> stringResource(R.string.tts_vieneu_download_fmt, (VieNeuModel.totalBytes / 1_000_000).toInt())
+                },
+                color = textColor.copy(alpha = 0.7f),
+                fontFamily = fontFamily,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            if (downloadProgress != null) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    color = textColor,
+                    trackColor = textColor.copy(alpha = 0.2f),
+                )
+            }
+        }
+        if (isSelected) {
+            Icon(
+                modifier = Modifier.padding(end = 4.dp),
+                painter = painterResource(id = R.drawable.ic_confirm),
+                contentDescription = null,
+                tint = textColor
+            )
         }
     }
 }

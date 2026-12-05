@@ -22,6 +22,7 @@ kotlinxSerializationJson = "1.10.0"
 workRuntimeKtx = "2.11.1"
 slf4jAndroid = "1.7.36"
 jsoup = "1.22.1"
+onnxruntime = "1.32.0"
 epublib = "3.1"
 ktorClient = "3.4.1"
 pdfboxAndroid = "2.0.27.0"
@@ -113,6 +114,7 @@ siegmann-epublib = {module = "nl.siegmann.epublib:epublib-core", version.ref = "
 
 slf4j-android = { module = "org.slf4j:slf4j-android", version.ref = "slf4jAndroid" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
 
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coilCompose" }
 coil-compose-network = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coilCompose" }

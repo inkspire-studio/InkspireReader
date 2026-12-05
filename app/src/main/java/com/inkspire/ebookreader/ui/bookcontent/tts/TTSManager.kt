@@ -5,6 +5,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.inkspire.ebookreader.domain.model.Book
+import com.inkspire.ebookreader.tts.vieneu.VieNeuModel
+import com.inkspire.ebookreader.tts.vieneu.VieNeuSpeaker
+import com.inkspire.ebookreader.tts.vieneu.VieNeuVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,21 +105,78 @@ class TTSManager(
     }
 
     /**
-     * Replaces the speech engine with [enginePackage] (empty for the system default). Reading in progress is paused rather than
-     * stopped, so it resumes from the same word once the user presses play. Returns false when that engine is already the one
-     * asked for, so callers can tell whether [isReady] is about to drop.
+     * Replaces the speech engine with [enginePackage]: an Android engine's package, empty for the system default, or
+     * [VIENEU_ENGINE], which falls back to the system default while its files are not downloaded. Reading in progress is
+     * paused rather than stopped, so it resumes from the same place once the user presses play.
+     *
+     * Returns true when [isReady] has dropped and will rise once the new Android engine has started; speed, pitch and voice
+     * have to wait for that. VieNeu needs no wait, and Android's engine stays loaded under it for the settings screen.
      */
     fun switchEngine(enginePackage: String): Boolean {
-        if (enginePackage == requestedEngine) return false
-        requestedEngine = enginePackage
+        val wanted = if (enginePackage == VIENEU_ENGINE && !isVieNeuInstalled()) "" else enginePackage
+        if (wanted == requestedEngine) return false
+        val leavingVieNeu = usesVieNeu
+        requestedEngine = wanted
         if (isActivated) checkPause()
+        if (wanted == VIENEU_ENGINE) {
+            tts.stop()
+            return false
+        }
+        if (leavingVieNeu) {
+            vieNeu?.release()
+            vieNeu = null
+        }
         _isReady.value = false
         val old = tts
-        tts = createEngine(enginePackage)
+        tts = createEngine(wanted)
         old.setOnUtteranceProgressListener(null)
         old.stop()
         old.shutdown()
         return true
+    }
+
+    /** Whether reading goes through VieNeu rather than an Android engine. */
+    val usesVieNeu: Boolean get() = requestedEngine == VIENEU_ENGINE
+
+    /** Whether VieNeu can be used here: an arm64 phone with its files downloaded. */
+    fun isVieNeuInstalled(): Boolean = VieNeuModel.isSupported && VieNeuModel.isInstalled(context)
+
+    private var vieNeu: VieNeuSpeaker? = null
+    private var speechRate = 1f
+
+    private fun vieNeuSpeaker(): VieNeuSpeaker = vieNeu ?: VieNeuSpeaker(context, object : VieNeuSpeaker.Listener {
+        override fun onChunkStart(paragraph: Int, start: Int, end: Int) {
+            lastWordStartInSegment = start
+            _events.tryEmit(TTSEvent.OnReadOffset(start))
+            _events.tryEmit(TTSEvent.OnRangeStart(start, end))
+        }
+
+        override fun onParagraphDone(paragraph: Int) {
+            paragraphOffset = 0
+            lastWordStartInSegment = 0
+            checkPLayNextParagraph()
+        }
+
+        override fun onError(error: Throwable) {
+            _events.tryEmit(TTSEvent.StopReading)
+        }
+    }).also {
+        it.speed = speechRate
+        vieNeu = it
+    }
+
+    /** VieNeu's preset voices, the default first. */
+    fun vieNeuVoices(): List<VieNeuVoice> = vieNeuSpeaker().voices
+
+    /** Uses the VieNeu voice called [name], or the default voice when there is none by that name. */
+    fun updateVieNeuVoice(name: String): VieNeuVoice {
+        val speaker = vieNeuSpeaker()
+        return (speaker.voices.find { it.name == name } ?: speaker.voices.first()).also { speaker.voice = it }
+    }
+
+    /** Says [text] with the current engine and voice, outside of any book. */
+    fun testVoice(text: String) {
+        if (usesVieNeu) vieNeuSpeaker().speak(listOf(text), 0) else tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "test")
     }
 
     /**
@@ -188,6 +248,7 @@ class TTSManager(
 
     fun stopReading(isFromService: Boolean = false) {
         tts.stop()
+        vieNeu?.stop()
         paragraphOffset = 0
         lastWordStartInSegment = 0
         if (isFromService) {
@@ -198,6 +259,7 @@ class TTSManager(
     fun pauseReading() {
         paragraphOffset = lastWordStartInSegment
         tts.stop()
+        vieNeu?.stop()
     }
 
     fun resumeReading(paragraphIndex: Int) {
@@ -215,6 +277,10 @@ class TTSManager(
     }
 
     private fun speakInternal(text: String, paragraphIndex: Int, baseOffset: Int = 0) {
+        if (usesVieNeu) {
+            vieNeuSpeaker().speak(chapterContent, paragraphIndex, baseOffset)
+            return
+        }
         currentChunks.clear()
         currentHighlightedSentenceStart = -1
 
@@ -274,11 +340,20 @@ class TTSManager(
 
     fun updateTTSActivated(isActivated: Boolean) { this.isActivated = isActivated }
     fun updateLanguage(locale: Locale) { tts.language = locale }
-    fun updateSpeed(rate: Float) { tts.setSpeechRate(rate) }
+    fun updateSpeed(rate: Float) {
+        speechRate = rate
+        tts.setSpeechRate(rate)
+        vieNeu?.speed = rate
+    }
     fun updatePitch(pitch: Float) { tts.setPitch(pitch) }
     fun updateVoice(voice: Voice) { tts.voice = voice }
     fun updateChapter(chapter: List<String>) { chapterContent = chapter }
     fun updateBookInfo(bookInfo: Book) { this.bookInfo = bookInfo }
     fun getTTS(): TextToSpeech { return tts }
     fun getIsTTSActivated(): Boolean = this.isActivated
+
+    companion object {
+        /** The engine preference value for VieNeu, which is not an Android engine and has no package. */
+        const val VIENEU_ENGINE = "vieneu"
+    }
 }

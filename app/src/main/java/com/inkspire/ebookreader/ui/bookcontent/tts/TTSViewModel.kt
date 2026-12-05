@@ -411,6 +411,11 @@ class TTSViewModel(
     }
 
     private suspend fun updateVoiceConfig(savedLanguageTag: String, savedVoiceName: String) {
+        if (ttsManager.usesVieNeu) {
+            val voice = ttsManager.updateVieNeuVoice(savedVoiceName)
+            _state.update { it.copy(currentVoiceQuality = voice.description) }
+            return
+        }
         val (availableLanguages, availableVoices) = ttsManager.getAvailableVoicesAndLanguages()
 
         // 1. CRITICAL SAFETY: If the engine is initializing or has no voices, stop.
