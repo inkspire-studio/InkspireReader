@@ -23,11 +23,18 @@
         <item quantity="one">Found %1$d new chapter…</item>
         <item quantity="other">Found %1$d new chapters…</item>
     </plurals>
+    <string name="status_reloading_chapter_fmt">Downloading again: %1$s</string>
     <string name="status_up_to_date">Book is already up to date.</string>
 
     <!-- Completion Results -->
     <string name="result_success_title">Import Successful</string>
     <string name="result_failed_title">Import Failed</string>
+    <string name="result_chapter_reload_title">Chapter downloaded</string>
+    <string name="result_chapter_reload_failed_title">Chapter download failed</string>
+    <string name="result_chapter_reloaded_fmt">\'%1$s\' was downloaded again.</string>
+    <string name="error_chapter_not_found_fmt">\'%1$s\' is no longer listed on the site.</string>
+    <string name="error_chapter_reload_fmt">Could not download \'%1$s\': %2$s</string>
+    <string name="action_reload_chapter">Download chapter again</string>
     <string name="result_success_msg_fmt">\'%1$s\' added to your library.</string>
     <string name="result_success_update_fmt">Updated \'%1$s\' with %2$d new chapters.</string>
     <plurals name="result_partial_msg_fmt">

@@ -70,6 +70,9 @@ class TruyenFullImportWorker(
         const val INPUT_BOOK_CATEGORY_KEY = "input_categories"
         const val INPUT_BOOK_COVER_URL_KEY = "input_cover_url"
 
+        /** With this key the worker downloads that one chapter again, by its index, into a book already in the library. */
+        const val INPUT_RELOAD_CHAPTER_INDEX_KEY = "input_reload_chapter_index"
+
         private const val PROGRESS_CHANNEL_ID = "book_import_progress_channel"
         private const val COMPLETION_CHANNEL_ID = "book_import_completion_channel"
         private const val MAX_BITMAP_DIMENSION = 2048
@@ -99,6 +102,11 @@ class TruyenFullImportWorker(
         setForeground(getForegroundInfoCompat(initialNotification))
 
         try {
+            val reloadChapterIndex = inputData.getInt(INPUT_RELOAD_CHAPTER_INDEX_KEY, -1)
+            if (reloadChapterIndex >= 0) {
+                return@withContext reloadChapter(bookUrl, reloadChapterIndex)
+            }
+
             updateProgressNotification(finalBookTitle, context.getString(R.string.status_analyzing), 0)
             val remoteTOC = TruyenFullScraper.fetchTOC(bookUrl)
 
@@ -223,21 +231,7 @@ class TruyenFullImportWorker(
             updateProgressNotification(finalBookTitle, statusMsg, progressPercentage)
 
             try {
-                val rawHtml = TruyenFullScraper.fetchChapterContent(chapterRef.url)
-                val document = Jsoup.parse(rawHtml)
-
-                val (parsedContentList, imagePaths) = parseChapterHtmlSegment(
-                    document = document,
-                    chapterIndex = chapterRef.index
-                )
-
-                val contentToSave = mutableListOf<String>()
-                contentToSave.add("<h2>${chapterRef.title}</h2>")
-                if (parsedContentList.isNotEmpty()) {
-                    contentToSave.addAll(parsedContentList)
-                } else {
-                    contentToSave.add(context.getString(R.string.error_processing_content))
-                }
+                val (contentToSave, imagePaths) = downloadChapter(chapterRef)
 
                 chapterRepository.saveChapterContent(
                     ChapterContentEntity(
@@ -266,6 +260,79 @@ class TruyenFullImportWorker(
                 e.printStackTrace()
             }
         }
+    }
+
+    /**
+     * Downloads [chapterRef] again and replaces the stored content of the chapter at [chapterIndex], which keeps its title.
+     * When the download fails the stored content stays as it was.
+     *
+     * The chapter is looked up by index on the one listing page that should hold it. If the title found there is not the
+     * stored one, which happens when the book's chapters shifted after import, the whole table is read to find it by title.
+     */
+    private suspend fun reloadChapter(bookUrl: String, chapterIndex: Int): Result {
+        val reloadTitle = context.getString(R.string.result_chapter_reload_title)
+        val failedTitle = context.getString(R.string.result_chapter_reload_failed_title)
+        val stored = chapterRepository.getChapterContent(finalBookId, chapterIndex)
+            ?: return Result.failure()
+
+        updateProgressNotification(
+            finalBookTitle,
+            context.getString(R.string.status_reloading_chapter_fmt, stored.chapterTitle),
+            null
+        )
+
+        val downloaded = try {
+            val ref = TruyenFullScraper.fetchChapterRef(bookUrl, chapterIndex)
+                ?.takeIf { it.title == stored.chapterTitle }
+                ?: TruyenFullScraper.fetchTOC(bookUrl).firstOrNull { it.title == stored.chapterTitle }
+            ref?.let { downloadChapter(it.copy(index = chapterIndex)) }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            sendCompletionNotification(
+                false,
+                finalBookTitle,
+                context.getString(R.string.error_chapter_reload_fmt, stored.chapterTitle, e.message.orEmpty()),
+                failedTitle
+            )
+            return Result.failure()
+        }
+        if (downloaded == null) {
+            sendCompletionNotification(
+                false, finalBookTitle, context.getString(R.string.error_chapter_not_found_fmt, stored.chapterTitle), failedTitle
+            )
+            return Result.failure()
+        }
+
+        val (content, imagePaths) = downloaded
+        chapterRepository.updateChapterContent(finalBookId, chapterIndex, content)
+        if (imagePaths.isNotEmpty()) {
+            imagePathRepository.saveImagePath(finalBookId, imagePaths)
+        }
+
+        sendCompletionNotification(
+            true, finalBookTitle, context.getString(R.string.result_chapter_reloaded_fmt, stored.chapterTitle), reloadTitle
+        )
+        return Result.success()
+    }
+
+    /**
+     * Fetches and parses one chapter into the stored paragraph format, its title as the first paragraph, and returns that
+     * with the paths of the images it saved. Throws when the page cannot be fetched.
+     */
+    private suspend fun downloadChapter(chapterRef: ScrapedChapterRef): Pair<List<String>, List<String>> {
+        val rawHtml = TruyenFullScraper.fetchChapterContent(chapterRef.url)
+        val (parsedContentList, imagePaths) = parseChapterHtmlSegment(
+            document = Jsoup.parse(rawHtml),
+            chapterIndex = chapterRef.index
+        )
+
+        val content = mutableListOf("<h2>${chapterRef.title}</h2>")
+        if (parsedContentList.isNotEmpty()) {
+            content.addAll(parsedContentList)
+        } else {
+            content.add(context.getString(R.string.error_processing_content))
+        }
+        return content to imagePaths
     }
 
     private suspend fun downloadAndSaveImage(
@@ -517,9 +584,11 @@ class TruyenFullImportWorker(
     private fun sendCompletionNotification(
         isSuccess: Boolean,
         bookTitle: String?,
-        customMessage: String? = null
+        customMessage: String? = null,
+        customTitle: String? = null,
     ) {
-        val title = if (isSuccess) context.getString(R.string.result_success_title) else context.getString(R.string.result_failed_title)
+        val title = customTitle
+            ?: if (isSuccess) context.getString(R.string.result_success_title) else context.getString(R.string.result_failed_title)
         val defaultTitle = bookTitle ?: context.getString(R.string.error_default_title)
 
         val text = when {

@@ -104,6 +104,23 @@ class AsyncImportBookViewModel: ViewModel() {
         }
     }
 
+    /** Downloads the chapter at [chapterIndex] of an online [book] again, replacing what is stored for it. */
+    fun reloadChapter(
+        context: Context,
+        book: Book,
+        chapterIndex: Int,
+    ) = viewModelScope.launch {
+        val inputData = Data.Builder()
+            .putString(TruyenFullImportWorker.INPUT_BOOK_URL_KEY, book.storagePath)
+            .putString(TruyenFullImportWorker.INPUT_BOOK_TITLE_KEY, book.title)
+            .putInt(TruyenFullImportWorker.INPUT_RELOAD_CHAPTER_INDEX_KEY, chapterIndex)
+            .build()
+        val workRequest = OneTimeWorkRequest.Builder(TruyenFullImportWorker::class.java)
+            .setInputData(inputData)
+            .build()
+        WorkManager.getInstance(context).enqueue(workRequest)
+    }
+
     fun fetchNewChapter(
         context: Context,
         book: Book,

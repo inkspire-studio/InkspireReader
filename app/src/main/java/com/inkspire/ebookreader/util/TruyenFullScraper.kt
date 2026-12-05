@@ -10,12 +10,19 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.jsoup.HttpStatusException
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.io.IOException
 import kotlin.random.Random
+import kotlin.time.Duration.Companion.seconds
 
 object TruyenFullScraper {
     private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    private const val TIMEOUT_MS = 30000
+
+    /** Tries in all, the first included, before a chapter fetch gives up. */
+    private const val FETCH_ATTEMPTS = 3
 
     suspend fun search(baseUrl: String, query: String, page: Int = 1): ScrapedPageResult =
         withContext(Dispatchers.IO) {
@@ -201,8 +208,26 @@ object TruyenFullScraper {
         return results
     }
 
+    /**
+     * Finds the chapter at [index] of the book's table of contents by reading only the listing page that holds it, instead
+     * of every page. Returns null if the site lists fewer chapters than that.
+     *
+     * It assumes every listing page but the last holds as many chapters as the first, so the caller should check that the
+     * title is the one it expects.
+     */
+    suspend fun fetchChapterRef(bookUrl: String, index: Int): ScrapedChapterRef? = withContext(Dispatchers.IO) {
+        val cleanUrl = bookUrl.trimEnd('/')
+        val firstPage = parseChaptersFromDoc(getWithRetry("$cleanUrl/"))
+        if (firstPage.isEmpty()) return@withContext null
+
+        val perPage = firstPage.size
+        val page = index / perPage + 1
+        val chapters = if (page == 1) firstPage else parseChaptersFromDoc(getWithRetry("$cleanUrl/trang-$page/"))
+        return@withContext chapters.getOrNull(index % perPage)?.copy(index = index)
+    }
+
     suspend fun fetchChapterContent(chapterUrl: String): String = withContext(Dispatchers.IO) {
-        val doc = Jsoup.connect(chapterUrl).userAgent(USER_AGENT).timeout(30000).get()
+        val doc = getWithRetry(chapterUrl)
         val contentDiv = doc.select(".chapter-c")
         contentDiv.select("script, style, a, iframe, .ads, .ads-holder").remove()
         contentDiv.select("div[style*='font-size:1px'], div[style*='font-size:0px']").remove()
@@ -210,5 +235,23 @@ object TruyenFullScraper {
         html = html.replace(Regex("^\\s*Chương\\s*\\d+\\s?:[^<\\n]+"), "")
         html = html.replace("&nbsp;", " ")
         return@withContext html
+    }
+
+    /**
+     * Fetches [url], trying again after a timeout, a dropped connection, a rate limit or a server error, waiting longer each
+     * time. A client error such as a 404 will not change on a retry, so it is thrown at once.
+     */
+    private suspend fun getWithRetry(url: String): Document {
+        var attempt = 1
+        while (true) {
+            try {
+                return Jsoup.connect(url).userAgent(USER_AGENT).timeout(TIMEOUT_MS).get()
+            } catch (e: IOException) {
+                val isClientError = e is HttpStatusException && e.statusCode in 400..499 && e.statusCode != 429
+                if (isClientError || attempt >= FETCH_ATTEMPTS) throw e
+                delay((attempt * 2).seconds)
+                attempt++
+            }
+        }
     }
 }

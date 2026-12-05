@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.inkspire.ebookreader.R
 import com.inkspire.ebookreader.common.UiState
 import com.inkspire.ebookreader.domain.model.Book
 import com.inkspire.ebookreader.domain.model.Chapter
@@ -83,6 +85,7 @@ import com.inkspire.ebookreader.ui.bookcontent.common.LocalTTSViewModel
 import com.inkspire.ebookreader.ui.bookcontent.content.ChapterContent
 import com.inkspire.ebookreader.ui.bookcontent.root.BookContentDataAction
 import com.inkspire.ebookreader.ui.composable.MyLoadingAnimation
+import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 import com.inkspire.ebookreader.util.BookImporter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -510,33 +513,31 @@ fun BookChapterContent(
                                     fontSize = MaterialTheme.typography.bodyMedium.fontSize,
                                 )
                             )
-                            if(bookInfoProvider().fileType == "epub-online" && currentChapter() + 1 == bookInfoProvider().totalChapter) {
-                                OutlinedButton(
+                            if (bookInfoProvider().fileType == "epub-online") {
+                                MyChapterEndButton(
+                                    text = stringResource(R.string.action_reload_chapter),
+                                    stylingState = stylingState,
+                                    onClick = {
+                                        BookImporter(
+                                            context = context,
+                                            scope = scope,
+                                            specialIntent = "null",
+                                        ).reloadChapter(bookInfoProvider(), currentChapter())
+                                    }
+                                )
+                            }
+                            if (bookInfoProvider().fileType == "epub-online" && currentChapter() + 1 == bookInfoProvider().totalChapter) {
+                                MyChapterEndButton(
+                                    text = "Check for new chapter",
+                                    stylingState = stylingState,
                                     onClick = {
                                         BookImporter(
                                             context = context,
                                             scope = scope,
                                             specialIntent = "null",
                                         ).fetchNewChapter(bookInfoProvider())
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = stylingState.stylePreferences.backgroundColor,
-                                        contentColor = stylingState.stylePreferences.textColor,
-                                    ),
-                                    border = BorderStroke(
-                                        width = 2.dp,
-                                        color = stylingState.stylePreferences.textColor
-                                    )
-                                ) {
-                                    Text(
-                                        text = "Check for new chapter",
-                                        style = TextStyle(
-                                            color = stylingState.stylePreferences.textColor,
-                                            fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                                            fontFamily = stylingState.fontFamilies[stylingState.stylePreferences.fontFamily],
-                                        )
-                                    )
-                                }
+                                    }
+                                )
                             }
                         }
                     }
@@ -575,5 +576,35 @@ fun BookChapterContent(
                 }
             }
         }
+    }
+}
+
+/** An outlined button below a chapter's last paragraph, drawn in the reader's own page colors. */
+@Composable
+private fun MyChapterEndButton(
+    text: String,
+    stylingState: StylingState,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        modifier = Modifier.padding(top = 8.dp),
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = stylingState.stylePreferences.backgroundColor,
+            contentColor = stylingState.stylePreferences.textColor,
+        ),
+        border = BorderStroke(
+            width = 2.dp,
+            color = stylingState.stylePreferences.textColor
+        )
+    ) {
+        Text(
+            text = text,
+            style = TextStyle(
+                color = stylingState.stylePreferences.textColor,
+                fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                fontFamily = stylingState.fontFamilies[stylingState.stylePreferences.fontFamily],
+            )
+        )
     }
 }

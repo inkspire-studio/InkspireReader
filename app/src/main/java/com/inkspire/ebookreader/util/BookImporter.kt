@@ -54,6 +54,12 @@ class BookImporter(
         }
     }
 
+    fun reloadChapter(book: Book, chapterIndex: Int) {
+        scope.launch {
+            importBookViewModel.reloadChapter(context, book, chapterIndex)
+        }
+    }
+
     fun fetchNewChapter(book: Book) {
         scope.launch {
             importBookViewModel.fetchNewChapter(context, book)
