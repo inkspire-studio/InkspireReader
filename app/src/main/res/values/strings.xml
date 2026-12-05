@@ -41,6 +41,10 @@
         <item quantity="one">\'%1$s\' added to your library, but %2$d chapter could not be read.</item>
         <item quantity="other">\'%1$s\' added to your library, but %2$d chapters could not be read.</item>
     </plurals>
+    <plurals name="result_partial_pages_msg_fmt">
+        <item quantity="one">\'%1$s\' added to your library, but %2$d page could not be read.</item>
+        <item quantity="other">\'%1$s\' added to your library, but %2$d pages could not be read.</item>
+    </plurals>
 
     <!-- Error Messages -->
     <string name="error_default_title">File</string>

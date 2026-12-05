@@ -18,7 +18,7 @@ adb shell am start -n com.inkspire.ebookreader.debug/com.inkspire.ebookreader.ui
 Use `.\gradlew.bat` in PowerShell. There is no detekt, ktlint or CI, and `:app:lintDebug` currently fails before it starts
 because the androidTest classpath does not resolve (see KNOWN_ISSUES), so only the compiler checks a change.
 
-`:app:testDebugUnitTest` covers EPUB parsing and `TextMapper`, and nothing else yet. It is not a green-or-red signal:
+`:app:testDebugUnitTest` covers EPUB parsing, CBZ planning and `TextMapper`, and nothing else yet. It is not a green-or-red signal:
 `ExampleUnitTest.testTruyenFullScraper` calls the live site, so it fails whenever that site is down.
 
 `keystore.properties` must exist or Gradle fails while configuring: `app/build.gradle.kts` casts its values to `String`
@@ -103,6 +103,10 @@ format into the one stored shape below.
 `EpubChapterPlanner` decides the chapters: the spine says what the book contains, and the table of contents only names chapters
 and marks splits, so a sparse or oversized one cannot lose content. `EpubHtmlParser` turns a file into paragraphs and images, and
 `EpubImageResolver` finds an image's file by resolving its path against its chapter. Stylesheet formatting is not read: only tags.
+
+**CBZ planning lives in `worker/cbz/`, tested the same way.** `ComicPagePlanner` makes each image folder a chapter, in natural
+order (`page2` before `page10`), and `ComicInfo` names the book from `ComicInfo.xml`. Readium only opens the archive: its comic
+parser is not used. Pages narrow enough are stored as their original bytes.
 
 **Persistence.** `data/database/LocalBookDatabase.kt` is Room, version 1, with no migrations and `exportSchema = false`.
 `ChapterContentEntity.content` is a `List<String>` stored as JSON: paragraphs with inline HTML tags, and image paths as
