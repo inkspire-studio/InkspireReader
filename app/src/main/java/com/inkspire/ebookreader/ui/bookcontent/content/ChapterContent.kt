@@ -7,7 +7,6 @@ import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.headerLevel
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.headerPatten
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.htmlTagPattern
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.linkPattern
-import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.linkPatternDebug
 import com.inkspire.ebookreader.util.StoredText
 import com.inkspire.ebookreader.util.TextMapper
 
@@ -20,7 +19,7 @@ fun ChapterContent(
     currentChapterIndex: () -> Int,
     onRequestScrollToOffset: (Float) -> Unit,
 ) {
-    if (linkPattern.containsMatchIn(paragraph) || linkPatternDebug.containsMatchIn(paragraph)) {
+    if (linkPattern.containsMatchIn(paragraph)) {
         ImageComponent(
             index = index,
             uriString = paragraph,

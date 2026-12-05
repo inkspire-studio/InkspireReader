@@ -12,11 +12,14 @@ planned is in [docs/record/KNOWN_ISSUES.md](docs/record/KNOWN_ISSUES.md).
 ./gradlew :app:assembleDebug                                             # build, about 2 minutes cold
 ./gradlew :app:installDebug                                              # install on the connected device
 ./gradlew :app:testDebugUnitTest --tests "*ExampleUnitTest.addition*"    # one test
-adb shell am start -n com.inkspire.ebookreader.debug/com.inkspire.ebookreader.ui.root.MainActivity
+adb shell am start -n com.inkspire.ebookreader/com.inkspire.ebookreader.ui.root.MainActivity
 ```
 
 Use `.\gradlew.bat` in PowerShell. There is no detekt, ktlint or CI, and `:app:lintDebug` currently fails before it starts
 because the androidTest classpath does not resolve (see KNOWN_ISSUES), so only the compiler checks a change.
+
+Debug and release builds share the application ID but not the signing key, so `installDebug` fails on a device holding a
+release install. Uninstalling that release deletes its library: never do it to make room for a debug build.
 
 `:app:testDebugUnitTest` covers EPUB parsing, CBZ and PDF planning, PDF text assembly and `TextMapper`, and nothing else yet. It is not a green-or-red signal:
 `ExampleUnitTest.testTruyenFullScraper` calls the live site, so it fails whenever that site is down.
@@ -125,7 +128,7 @@ paragraphs. Image and music files are in `filesDir`, with their paths in the DB.
   A `<` from a book's text is stored as a marker (`util/StoredText`), so anything that shows or exports stored text must decode
   it, and a new tag must be drawn by `TextMapper`, or it shows on screen as text.
 - **Never change the application ID casually.** `ContentPattern.linkPattern` matches stored paths on
-  `.inkspire.ebookreader[.debug]/files/`, so a new ID stops image detection, silently.
+  `.inkspire.ebookreader/files/`, so a new ID stops image detection, silently.
 
 **TTS and music are one service.** `service/TTSService` is a Media3 `MediaSessionService` with ExoPlayer and a
 `ForwardingPlayer`. `ui/bookcontent/tts/TTSManager` (a Koin single) wraps Android `TextToSpeech`, and `TTSViewModel` connects
