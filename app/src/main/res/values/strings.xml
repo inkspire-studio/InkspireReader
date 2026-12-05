@@ -74,4 +74,9 @@
     <string name="library">Library</string>
     <string name="explore">Explore</string>
     <string name="settings">Settings</string>
+
+    <!-- Text-to-speech settings -->
+    <string name="tts_engine">Engine</string>
+    <string name="tts_engine_setting_title">Engine Setting</string>
+    <string name="tts_voice_needs_internet">Needs internet</string>
 </resources>

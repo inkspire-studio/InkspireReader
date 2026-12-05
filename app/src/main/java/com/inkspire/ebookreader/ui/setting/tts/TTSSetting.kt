@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +63,8 @@ import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 import com.inkspire.ebookreader.ui.bookcontent.tts.TTSManager
 import com.inkspire.ebookreader.ui.bookcontent.tts.TTSPlaybackState
 import com.inkspire.ebookreader.ui.setting.tts.common.TTSSettingScreenType
+import com.inkspire.ebookreader.ui.setting.tts.composable.MyTTSEngineList
+import com.inkspire.ebookreader.ui.setting.tts.composable.MyTTSEngineSummary
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import java.util.Locale
@@ -78,7 +81,6 @@ fun TTSSetting(
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     val ttsManager = koinInject<TTSManager>()
-    val tts = ttsManager.getTTS()
 
     LaunchedEffect(state.voices, ttsState.ttsPreferences.locale, ttsState.ttsPreferences.voice) {
         if (state.voices.isNotEmpty()) {
@@ -89,7 +91,7 @@ fun TTSSetting(
 
                 val defaultVoice = state.voices.find { it.locale.toLanguageTag() == targetLocale }
                     ?: state.voices.find { it.locale.language == Locale.forLanguageTag(targetLocale).language }
-                    ?: tts.defaultVoice
+                    ?: ttsManager.getTTS().defaultVoice
                     ?: state.voices.firstOrNull()
 
                 if (defaultVoice != null) {
@@ -98,6 +100,8 @@ fun TTSSetting(
             }
         }
     }
+
+    val selectedEngine = ttsState.ttsPreferences.engine.ifEmpty { state.systemDefaultEngine }
 
     var speedSliderValue by remember { mutableFloatStateOf(ttsState.ttsPreferences.speed) }
     var pitchSliderValue by remember { mutableFloatStateOf(ttsState.ttsPreferences.pitch) }
@@ -153,6 +157,7 @@ fun TTSSetting(
                         .padding(8.dp),
                     text = when(state.selectedScreenType) {
                         TTSSettingScreenType.NORMAL_SETTING -> "Normal Setting"
+                        TTSSettingScreenType.ENGINE_SETTING -> stringResource(R.string.tts_engine_setting_title)
                         TTSSettingScreenType.LANGUAGE_SETTING -> "Language Setting"
                         TTSSettingScreenType.VOICE_SETTING -> "Voice Setting"
                     },
@@ -179,6 +184,18 @@ fun TTSSetting(
                                     modifier = Modifier
                                         .verticalScroll(rememberScrollState())
                                 ) {
+                                    if (state.engines.size > 1) {
+                                        MyTTSEngineSummary(
+                                            engineLabel = state.engines
+                                                .find { it.name == selectedEngine }?.label ?: selectedEngine,
+                                            stylingState = stylingState,
+                                            onClick = {
+                                                viewModel.onAction(
+                                                    TTSSettingAction.UpdateScreenType(TTSSettingScreenType.ENGINE_SETTING)
+                                                )
+                                            }
+                                        )
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -436,6 +453,17 @@ fun TTSSetting(
                                 }
                             }
 
+                            TTSSettingScreenType.ENGINE_SETTING -> {
+                                MyTTSEngineList(
+                                    engines = state.engines,
+                                    selectedEngine = selectedEngine,
+                                    stylingState = stylingState,
+                                    onEngineClick = { engine ->
+                                        viewModel.onAction(TTSSettingAction.UpdateEngine(engine.name))
+                                    }
+                                )
+                            }
+
                             TTSSettingScreenType.LANGUAGE_SETTING -> {
                                 LazyColumn(
                                     modifier = Modifier
@@ -464,7 +492,7 @@ fun TTSSetting(
                                                         viewModel.onAction(
                                                             TTSSettingAction.UpdateLanguage(
                                                                 language,
-                                                                tts
+                                                                ttsManager.getTTS()
                                                             )
                                                         )
                                                     }
@@ -545,6 +573,15 @@ fun TTSSetting(
                                                     color = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
                                                     fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
                                                 )
+                                                if (voice.isNetworkConnectionRequired) {
+                                                    Text(
+                                                        text = stringResource(R.string.tts_voice_needs_internet),
+                                                        color = (stylingState?.stylePreferences?.textColor
+                                                            ?: MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.7f),
+                                                        fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
                                             }
                                             if (voice.name == ttsState.ttsPreferences.voice) {
                                                 Icon(
@@ -586,7 +623,7 @@ fun TTSSetting(
                     if (!ttsState.isActivated) {
                         OutlinedButton(
                             onClick = {
-                                tts.speak("xin chào", TextToSpeech.QUEUE_FLUSH, null, "utteranceId")
+                                ttsManager.getTTS().speak("xin chào", TextToSpeech.QUEUE_FLUSH, null, "utteranceId")
                             },
                             border = BorderStroke(
                                 width = 1.dp,

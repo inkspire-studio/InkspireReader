@@ -32,6 +32,7 @@ class DatastoreRepositoryImpl(private val context: Context) : DatastoreRepositor
         private val TTS_PITCH = floatPreferencesKey("TTS_PITCH")
         private val TTS_LOCALE = stringPreferencesKey("TTS_LOCALE")
         private val TTS_VOICE = stringPreferencesKey("TTS_VOICE")
+        private val TTS_ENGINE = stringPreferencesKey("TTS_ENGINE")
 
         private val ENABLE_BACKGROUND_MUSIC = booleanPreferencesKey("ENABLE_BACKGROUND_MUSIC")
         private val ONLY_RUN_WITH_TTS = booleanPreferencesKey("ONLY_RUN_WITH_TTS")
@@ -63,6 +64,7 @@ class DatastoreRepositoryImpl(private val context: Context) : DatastoreRepositor
             TTSPreferences(
                 locale = cleanLocale,
                 voice = prefs[TTS_VOICE] ?: "",
+                engine = prefs[TTS_ENGINE] ?: "",
                 speed = prefs[TTS_SPEED] ?: 1f,
                 pitch = prefs[TTS_PITCH] ?: 1f
             )
@@ -151,6 +153,12 @@ class DatastoreRepositoryImpl(private val context: Context) : DatastoreRepositor
     override suspend fun setTTSVoice(value: String) {
         context.datastore.edit { preferences ->
             preferences[TTS_VOICE] = value
+        }
+    }
+
+    override suspend fun setTTSEngine(value: String) {
+        context.datastore.edit { preferences ->
+            preferences[TTS_ENGINE] = value
         }
     }
 

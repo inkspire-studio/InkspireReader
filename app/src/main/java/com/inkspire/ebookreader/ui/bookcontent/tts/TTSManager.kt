@@ -7,17 +7,30 @@ import android.speech.tts.Voice
 import com.inkspire.ebookreader.domain.model.Book
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.text.BreakIterator
 import java.util.Locale
 import java.util.UUID
 
 class TTSManager(
-    context: Context
-) : TextToSpeech.OnInitListener {
-    private val tts: TextToSpeech = TextToSpeech(context, this)
+    private val context: Context
+) {
+    private val _isReady = MutableStateFlow(false)
+
+    /**
+     * Whether the current engine has finished starting. Voices, languages, speed and pitch can only be read or set once it
+     * has, and they belong to the engine: after [switchEngine] they have to be set again when this turns true.
+     */
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
+
+    /** The engine asked for last, as stored in the preferences: empty means the system's default engine. */
+    private var requestedEngine: String = ""
+    private var tts: TextToSpeech = createEngine(requestedEngine)
 
     private val _events = MutableSharedFlow<TTSEvent>(
         extraBufferCapacity = 64
@@ -41,40 +54,79 @@ class TTSManager(
 
     private var currentHighlightedSentenceStart: Int = -1
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts.language = Locale.getDefault().stripExtensions()
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    updateHighlightAndResume(utteranceId, 0)
-                }
+    private val progressListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {
+            updateHighlightAndResume(utteranceId, 0)
+        }
 
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId?.startsWith("para_") == true) {
-                        val parts = utteranceId.split("_")
-                        if (parts.size >= 6) {
-                            val chunkIndex = parts[3].toInt()
-                            val totalChunks = parts[5].toInt()
+        override fun onDone(utteranceId: String?) {
+            if (utteranceId?.startsWith("para_") == true) {
+                val parts = utteranceId.split("_")
+                if (parts.size >= 6) {
+                    val chunkIndex = parts[3].toInt()
+                    val totalChunks = parts[5].toInt()
 
-                            if (chunkIndex == totalChunks - 1) {
-                                paragraphOffset = 0
-                                lastWordStartInSegment = 0
-                                checkPLayNextParagraph()
-                            }
-                        }
+                    if (chunkIndex == totalChunks - 1) {
+                        paragraphOffset = 0
+                        lastWordStartInSegment = 0
+                        checkPLayNextParagraph()
                     }
                 }
+            }
+        }
 
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {}
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) {}
 
-                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-                    super.onRangeStart(utteranceId, start, end, frame)
-                    updateHighlightAndResume(utteranceId, start)
-                }
-            })
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            super.onRangeStart(utteranceId, start, end, frame)
+            updateHighlightAndResume(utteranceId, start)
         }
     }
+
+    /**
+     * Starts [enginePackage], or the system's default engine when it is empty. Android falls back to the default by itself
+     * when the package is not installed. A callback from an engine that has since been replaced is ignored.
+     */
+    private fun createEngine(enginePackage: String): TextToSpeech {
+        lateinit var engine: TextToSpeech
+        engine = TextToSpeech(context, { status -> onEngineInit(engine, status) }, enginePackage.ifEmpty { null })
+        return engine
+    }
+
+    private fun onEngineInit(engine: TextToSpeech, status: Int) {
+        if (engine !== tts || status != TextToSpeech.SUCCESS) return
+        engine.language = Locale.getDefault().stripExtensions()
+        engine.setOnUtteranceProgressListener(progressListener)
+        _isReady.value = true
+    }
+
+    /**
+     * Replaces the speech engine with [enginePackage] (empty for the system default). Reading in progress is paused rather than
+     * stopped, so it resumes from the same word once the user presses play. Returns false when that engine is already the one
+     * asked for, so callers can tell whether [isReady] is about to drop.
+     */
+    fun switchEngine(enginePackage: String): Boolean {
+        if (enginePackage == requestedEngine) return false
+        requestedEngine = enginePackage
+        if (isActivated) checkPause()
+        _isReady.value = false
+        val old = tts
+        tts = createEngine(enginePackage)
+        old.setOnUtteranceProgressListener(null)
+        old.stop()
+        old.shutdown()
+        return true
+    }
+
+    /**
+     * The speech engines this app may use, as Android lists them. Samsung firmware marks its own engine private, so on a
+     * Samsung phone it is left out and Google's is often the only one.
+     */
+    fun installedEngines(): List<TextToSpeech.EngineInfo> = tts.engines
+
+    /** Package name of the engine the system is set to use. */
+    fun systemDefaultEngine(): String = tts.defaultEngine
 
     private fun updateHighlightAndResume(utteranceId: String?, wordStartInUtterance: Int) {
         if (utteranceId != null && utteranceId.startsWith("para_")) {
@@ -216,7 +268,7 @@ class TTSManager(
 
     suspend fun getAvailableVoicesAndLanguages() = withContext(Dispatchers.IO) {
         val languages = tts.availableLanguages?.toList()?.sortedBy { it.displayName } ?: emptyList()
-        val voices = tts.voices?.filter { !it.isNetworkConnectionRequired }?.sortedBy { it.name } ?: emptyList()
+        val voices = tts.voices?.sortedWith(compareBy({ it.isNetworkConnectionRequired }, { it.name })) ?: emptyList()
         languages to voices
     }
 

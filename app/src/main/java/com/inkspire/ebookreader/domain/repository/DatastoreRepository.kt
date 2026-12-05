@@ -22,6 +22,7 @@ interface DatastoreRepository {
     suspend fun setTTSPitch(value: Float)
     suspend fun setTTSLocale(value: String)
     suspend fun setTTSVoice(value: String)
+    suspend fun setTTSEngine(value: String)
     suspend fun setAutoScrollSpeed(value: Int)
     suspend fun setDelayTimeAtStart(value: Int)
     suspend fun setDelayTimeAtEnd(value: Int)

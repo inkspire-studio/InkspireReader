@@ -6,6 +6,7 @@ import com.inkspire.ebookreader.domain.usecase.TTSSettingDataStoreUseCase
 import com.inkspire.ebookreader.ui.bookcontent.tts.TTSManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -23,12 +24,16 @@ class TTSSettingViewModel(
 
     init {
         viewModelScope.launch {
-            val (languages, voices) = ttsManager.getAvailableVoicesAndLanguages()
-            _state.update {
-                it.copy(
-                    languages = languages,
-                    voices = voices
-                )
+            ttsManager.isReady.filter { it }.collect {
+                val (languages, voices) = ttsManager.getAvailableVoicesAndLanguages()
+                _state.update {
+                    it.copy(
+                        languages = languages,
+                        voices = voices,
+                        engines = ttsManager.installedEngines(),
+                        systemDefaultEngine = ttsManager.systemDefaultEngine()
+                    )
+                }
             }
         }
     }
@@ -58,6 +63,10 @@ class TTSSettingViewModel(
                 is TTSSettingAction.UpdateVoice -> {
                     datastoreUseCase.setTTSVoice(action.voice.name)
                     ttsManager.updateVoice(action.voice)
+                }
+
+                is TTSSettingAction.UpdateEngine -> {
+                    datastoreUseCase.setTTSEngine(action.enginePackage)
                 }
 
                 is TTSSettingAction.UpdateScreenType -> {

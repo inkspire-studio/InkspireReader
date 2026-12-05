@@ -121,10 +121,6 @@ class TTSViewModel(
 
                 _state.update { it.copy(ttsPreferences = ttsPrefs, musicPreferences = musicPrefs) }
 
-                ttsManager.updateSpeed(ttsPrefs.speed)
-                ttsManager.updatePitch(ttsPrefs.pitch)
-                updateVoiceConfig(ttsPrefs.locale, ttsPrefs.voice)
-
                 if (!musicPrefs.onlyRunWithTTS && musicPrefs.enable && mediaController == null && isReaderMode) {
                     connectToMediaService(false)
                 }
@@ -149,6 +145,16 @@ class TTSViewModel(
                     syncMediaItems()
                 }
             }
+        }
+
+        viewModelScope.launch {
+            combine(datastoreUseCase.ttsPreferences, ttsManager.isReady) { ttsPrefs, isReady -> ttsPrefs to isReady }
+                .collectLatest { (ttsPrefs, isReady) ->
+                    if (ttsManager.switchEngine(ttsPrefs.engine) || !isReady) return@collectLatest
+                    ttsManager.updateSpeed(ttsPrefs.speed)
+                    ttsManager.updatePitch(ttsPrefs.pitch)
+                    updateVoiceConfig(ttsPrefs.locale, ttsPrefs.voice)
+                }
         }
 
         viewModelScope.launch {

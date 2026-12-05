@@ -7,6 +7,7 @@ class TTSSettingDataStoreUseCase(
 ) {
     suspend fun setTTSLocale(value: String) = datastoreRepository.setTTSLocale(value)
     suspend fun setTTSVoice(value: String) = datastoreRepository.setTTSVoice(value)
+    suspend fun setTTSEngine(value: String) = datastoreRepository.setTTSEngine(value)
     suspend fun setTTSSpeed(value: Float) = datastoreRepository.setTTSSpeed(value)
     suspend fun setTTSPitch(value: Float) = datastoreRepository.setTTSPitch(value)
 }

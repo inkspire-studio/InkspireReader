@@ -19,7 +19,8 @@ Use `.\gradlew.bat` in PowerShell. There is no detekt, ktlint or CI, and `:app:l
 because the androidTest classpath does not resolve (see KNOWN_ISSUES), so only the compiler checks a change.
 
 Debug and release builds share the application ID but not the signing key, so `installDebug` fails on a device holding a
-release install. Uninstalling that release deletes its library: never do it to make room for a debug build.
+release install. The development phone (Galaxy A07) runs the debug build. Uninstalling an app deletes its library, so never
+uninstall one, or swap a debug build for a release, without the owner saying so.
 
 `:app:testDebugUnitTest` covers EPUB parsing, CBZ and PDF planning, PDF text assembly and `TextMapper`, and nothing else yet. It is not a green-or-red signal:
 `ExampleUnitTest.testTruyenFullScraper` calls the live site, so it fails whenever that site is down.
