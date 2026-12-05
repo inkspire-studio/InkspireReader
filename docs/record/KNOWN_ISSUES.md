@@ -4,7 +4,7 @@ Owed but not planned. Delete an entry in the commit that fixes it.
 
 ## Build and tooling
 
-- **Tests cover only EPUB parsing, CBZ planning and `TextMapper`.** Workers, ViewModels and the UI have none.
+- **Tests cover only EPUB parsing, CBZ and PDF planning, PDF text assembly and `TextMapper`.** Workers, ViewModels and the UI have none.
 - **`testTruyenFullScraper` calls a live site**, so the unit test task fails whenever that site is down. It returned HTTP 521 on
   2026-11-05.
 - **`:app:lintDebug` cannot run.** `debugAndroidTestCompileClasspath` does not resolve: `androidx.concurrent:concurrent-futures`

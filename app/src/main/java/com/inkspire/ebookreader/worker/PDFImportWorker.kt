@@ -6,13 +6,12 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
-import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.net.toUri
@@ -23,631 +22,437 @@ import com.inkspire.ebookreader.R
 import com.inkspire.ebookreader.data.database.model.BookEntity
 import com.inkspire.ebookreader.data.database.model.ChapterContentEntity
 import com.inkspire.ebookreader.data.database.model.TableOfContentEntity
+import com.inkspire.ebookreader.domain.model.Book
 import com.inkspire.ebookreader.domain.repository.BookRepository
 import com.inkspire.ebookreader.domain.repository.ChapterRepository
 import com.inkspire.ebookreader.domain.repository.ImagePathRepository
 import com.inkspire.ebookreader.domain.repository.TableOfContentRepository
 import com.inkspire.ebookreader.util.BitmapUtil
-import com.tom_roush.pdfbox.contentstream.operator.Operator
+import com.inkspire.ebookreader.util.FilePickerUtil
+import com.inkspire.ebookreader.worker.pdf.PdfBookTitle
+import com.inkspire.ebookreader.worker.pdf.PdfChapterPlan
+import com.inkspire.ebookreader.worker.pdf.PdfChapterPlanner
+import com.inkspire.ebookreader.worker.pdf.PdfContentStripper
+import com.inkspire.ebookreader.worker.pdf.PdfOutlineEntry
 import com.tom_roush.pdfbox.cos.COSBase
-import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
 import com.tom_roush.pdfbox.pdmodel.PDPage
-import com.tom_roush.pdfbox.pdmodel.graphics.PDXObject
-import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
-import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
-import com.tom_roush.pdfbox.text.PDFTextStripper
-import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.math.BigInteger
 import java.security.MessageDigest
-import java.util.UUID
-import kotlin.math.ceil
-import kotlin.Result as ImportResult
+import kotlin.math.roundToInt
 
-sealed class PageContentElement {
-    data class Text(val text: String) : PageContentElement()
-    data class Image(val path: String) : PageContentElement()
-}
-
+/**
+ * Imports one PDF in one of two ways, chosen by [SPECIAL_INTENT_KEY]: each page rendered as an image, which keeps its
+ * layout, or its text and pictures extracted into paragraphs, which reflows. [PdfChapterPlanner] decides the chapters for
+ * both from the outline.
+ *
+ * The file is copied to the cache first, because both pdfbox and [PdfRenderer] need to seek in it. Page mode reads the
+ * outline through pdfbox but renders through [PdfRenderer], so a file pdfbox cannot parse still imports as pages.
+ *
+ * A book's row has to exist before its chapters can, so an interrupted import leaves a partial book behind; its saved
+ * chapters then fall short of its total, which is how the next attempt tells it apart from a finished one.
+ */
 class PDFImportWorker(
     private val context: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(context, workerParams), KoinComponent {
 
-    private val bookRepository: BookRepository by inject()
-    private val tableOfContentsRepository: TableOfContentRepository by inject()
-    private val chapterRepository: ChapterRepository by inject()
-    private val imagePathRepository: ImagePathRepository by inject()
-
-    private val md = MessageDigest.getInstance("MD5")
-    private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private val notificationId = System.currentTimeMillis().toInt()
-    private val completionNotificationId = notificationId + 1
-
-    private enum class ProcessingMode { TOC_BASED, IMAGE_ONLY }
-
     companion object {
         const val INPUT_URI_KEY = "input_uri"
         const val ORIGINAL_FILENAME_KEY = "original_filename"
+
+        /** "TEXT" extracts text and pictures; anything else renders pages. */
         const val SPECIAL_INTENT_KEY = "special_intent"
 
         private const val PROGRESS_CHANNEL_ID = "book_import_progress_channel"
         private const val COMPLETION_CHANNEL_ID = "book_import_completion_channel"
+
+        /** Rendered page width in pixels, enough for a tablet; a page's own size in points would be 72 DPI. */
+        private const val PAGE_WIDTH = 1600
+
+        /** Caps a rendered page's height in pixels, so a long scroll-like page cannot exhaust memory. */
+        private const val MAX_PAGE_HEIGHT = 6400
+        private const val COVER_WIDTH = 600
+        private const val MAX_IMAGE_WIDTH = 2048
+
+        /** Outlines are trees that a broken file can make cyclic, so walking one stops after this many entries. */
+        private const val MAX_OUTLINE_ENTRIES = 5000
     }
 
+    private enum class Mode(val fileType: String) { PAGES("pdf/images"), TEXT("pdf/normal") }
+
+    private sealed interface Outcome {
+        data class Imported(val mode: Mode, val unreadable: Int) : Outcome
+        data class Failed(@param:StringRes val reason: Int) : Outcome
+    }
+
+    private val notificationManager =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val notificationId = System.currentTimeMillis().toInt()
+    private val completionNotificationId = notificationId + 1
+    private val bookRepository: BookRepository by inject()
+    private val tableOfContentsRepository: TableOfContentRepository by inject()
+    private val chapterRepository: ChapterRepository by inject()
+    private val imagePathRepository: ImagePathRepository by inject()
+    private var fileName: String = ""
+    private var finalBookTitle: String = ""
+    private var finalBookId: String = ""
+    private var insertedBook = false
+
     init {
-        createNotificationChannelIfNeeded(PROGRESS_CHANNEL_ID, "Book Import Progress")
-        createNotificationChannelIfNeeded(COMPLETION_CHANNEL_ID, "Book Import Completion")
+        createNotificationChannel(PROGRESS_CHANNEL_ID, context.getString(R.string.channel_import_progress_name))
+        createNotificationChannel(COMPLETION_CHANNEL_ID, context.getString(R.string.channel_import_completion_name))
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val pdfUriString = inputData.getString(INPUT_URI_KEY)
-        val originalFileName = inputData.getString(ORIGINAL_FILENAME_KEY)
-            ?: getDisplayNameFromUri(context, pdfUriString?.toUri())
-            ?: context.getString(R.string.placeholder_untitled)
-        val specialIntent = inputData.getString(SPECIAL_INTENT_KEY) ?: "null"
-        if (pdfUriString == null) {
-            return@withContext Result.failure()
-        }
-        val pdfUri = pdfUriString.toUri()
-        val initialNotification = createProgressNotificationBuilder(
-            originalFileName, context.getString(R.string.status_starting)
-        ).build()
-        try {
-            setForeground(getForegroundInfoCompat(initialNotification))
-        } catch (_: Exception) {
-
-        }
-
-        val processingResult = processPdfViaCache(
-            pdfUri = pdfUri,
-            originalFileName = originalFileName,
-            specialIntent = specialIntent,
-            onProgress = { progress, message ->
-                updateProgressNotification(originalFileName, message, progress)
-            }
+        val uriString = inputData.getString(INPUT_URI_KEY)
+        fileName = inputData.getString(ORIGINAL_FILENAME_KEY)
+            ?: uriString?.let { FilePickerUtil.getFileName(context, it.toUri()) }
+            ?: ""
+        val mode = if (inputData.getString(SPECIAL_INTENT_KEY) == "TEXT") Mode.TEXT else Mode.PAGES
+        setForeground(
+            getForegroundInfoCompat(
+                createProgressNotificationBuilder(fileName, context.getString(R.string.status_starting)).build()
+            )
         )
 
-        val isSuccess = processingResult.isSuccess
-        val failureReason = if (!isSuccess) processingResult.exceptionOrNull()?.message else null
-        val displayTitle = processingResult.getOrNull()
-            ?: originalFileName.substringBeforeLast('.')
-        sendCompletionNotification(isSuccess, displayTitle, failureReason)
-        return@withContext if (isSuccess) Result.success() else Result.failure()
-    }
-
-    private suspend fun processPdfViaCache(
-        pdfUri: Uri,
-        originalFileName: String,
-        specialIntent: String,
-        onProgress: suspend (progress: Int?, message: String) -> Unit
-    ): ImportResult<String> {
-        var tempPdfFile: File? = null
-        val bookTitle = originalFileName.substringBeforeLast('.')
-        var finalBookTitle: String = bookTitle
-        var bookId: String?
-        try {
-            onProgress(null, context.getString(R.string.status_reading_file))
-            tempPdfFile = File.createTempFile("pdf_import_", ".pdf", context.cacheDir)
-            context.contentResolver.openInputStream(pdfUri)?.use { inputStream ->
-                FileOutputStream(tempPdfFile).use { outputStream ->
-                    inputStream.copyTo(outputStream, 8192)
-                }
-            } ?: run {
-                tempPdfFile?.delete()
-                return ImportResult.failure(IOException("Failed to open InputStream for PDF"))
-            }
-            onProgress(null, context.getString(R.string.status_reading_file))
-            PDDocument.load(tempPdfFile, "", MemoryUsageSetting.setupTempFileOnly())
-                .use { document ->
-                    if (document.numberOfPages == 0) {
-                        throw IOException("PDF document has no pages.")
-                    }
-                    val info: PDDocumentInformation = document.documentInformation
-                    finalBookTitle = info.title?.takeIf { it.isNotBlank() } ?: bookTitle
-                    bookId = BigInteger(1, md.digest(originalFileName.toByteArray()))
-                        .toString(16).padStart(32, '0')
-                    if (bookRepository.isBookExist(finalBookTitle)) {
-                        return ImportResult.failure(IOException("Book already imported"))
-                    }
-                    onProgress(null, context.getString(R.string.status_processing_cover))
-                    val coverImagePath = generateAndSaveCoverImage(context, tempPdfFile, bookId)
-                    val finalCoverPathForDb =
-                        if (coverImagePath == null || coverImagePath.startsWith("error_")) {
-                            null
-                        } else {
-                            coverImagePath
-                        }
-                    onProgress(null, context.getString(R.string.status_analyzing))
-                    val tocList = extractToc(document)
-                    val authors = listOf(info.author?.takeIf { it.isNotBlank() } ?: context.getString(R.string.placeholder_author_unknown))
-                    val processingMode =
-                        if (specialIntent != "null" && specialIntent == "TEXT" && tocList.isNotEmpty()) {
-                            ProcessingMode.TOC_BASED
-                        } else
-                            ProcessingMode.IMAGE_ONLY
-                    val totalChaptersOrPages = when (processingMode) {
-                        ProcessingMode.TOC_BASED -> tocList.size
-                        ProcessingMode.IMAGE_ONLY -> if (document.numberOfPages > 0) {
-                            ceil(document.numberOfPages / 15.0).toInt()
-                        } else {
-                            1
-                        }
-                    }
-                    if (totalChaptersOrPages == 0) {
-                        return ImportResult.failure(IOException("No chapters or pages found to process."))
-                    }
-                    onProgress(null, context.getString(R.string.status_saving_info))
-                    saveBookInfo(
-                        bookID = bookId,
-                        title = finalBookTitle,
-                        authors = authors,
-                        coverImagePath = finalCoverPathForDb,
-                        totalChapters = totalChaptersOrPages,
-                        storagePath = tempPdfFile.absolutePath,
-                        fileType = when (processingMode) {
-                            ProcessingMode.TOC_BASED -> "pdf/normal"
-                            ProcessingMode.IMAGE_ONLY -> "pdf/images"
-                        }
-                    ).run {
-                        bookRepository.updateRecentRead(bookId)
-                    }
-                    if (finalCoverPathForDb != null) {
-                        imagePathRepository.saveImagePath(bookId, listOf(finalCoverPathForDb))
-                    }
-                    when (processingMode) {
-                        ProcessingMode.TOC_BASED -> {
-                            processChaptersWithToc(
-                                document = document,
-                                bookId = bookId,
-                                tocList = tocList,
-                                context = context,
-                                onProgress = onProgress
-                            )
-                        }
-
-                        ProcessingMode.IMAGE_ONLY -> {
-                            processPagesAsImages(
-                                tempPdfFile = tempPdfFile,
-                                bookId = bookId,
-                                originalFileName = originalFileName,
-                                context = context,
-                                onProgress = onProgress
-                            )
-                        }
-                    }
-
-                    return@use ImportResult.success(finalBookTitle)
-                }
-        } catch (e: Exception) {
-            return ImportResult.failure(e)
-        } finally {
-            if (tempPdfFile != null && tempPdfFile.exists()) {
-                tempPdfFile.delete()
-            }
-        }
-        return ImportResult.success(finalBookTitle)
-    }
-
-    private fun generateAndSaveCoverImage(
-        context: Context,
-        tempPdfFile: File,
-        bookId: String
-    ): String? {
-        var pfd: ParcelFileDescriptor? = null
-        try {
-            pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            return PdfRenderer(pfd).use { renderer ->
-                if (renderer.pageCount > 0) {
-                    renderer.openPage(0).use { page ->
-                        val bitmap = try {
-                            createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
-                        } catch (_: OutOfMemoryError) {
-                            return@use "error_oom_creating_bitmap"
-                        }
-                        val canvas = Canvas(bitmap)
-                        canvas.drawColor(Color.WHITE)
-                        try {
-                            page.render(
-                                bitmap,
-                                null,
-                                null,
-                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                            )
-                        } catch (_: OutOfMemoryError) {
-                            bitmap.recycle()
-                            return@use "error_oom_rendering_cover"
-                        }
-                        val coverFilename = "cover_${bookId}"
-                        BitmapUtil.saveBitmapToPrivateStorage(
-                            context = context,
-                            bitmap = bitmap,
-                            compressType = Bitmap.CompressFormat.JPEG,
-                            quality = 80,
-                            filenameWithoutExtension = coverFilename
-                        ).also {
-                            bitmap.recycle()
-                        }
-                    }
-                } else {
-                    null
-                }
-            }
-        } catch (_: Exception) {
-            return "error_generating_cover"
-        } finally {
-            try {
-                pfd?.close()
-            } catch (_: IOException) {
-            }
-        }
-    }
-
-    private fun extractToc(document: PDDocument): List<Pair<String, Int>> {
-        val tocList = mutableListOf<Pair<String, Int>>()
-        try {
-            val outline: PDDocumentOutline? = document.documentCatalog?.documentOutline
-            var currentOutlineItem: PDOutlineItem? = outline?.firstChild
-            while (currentOutlineItem != null) {
-                val title = currentOutlineItem.title?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: context.getString(R.string.placeholder_chapter_untitled)
-                val pageNumber = resolveBookmarkPageNumber(document, currentOutlineItem)
-                if (pageNumber != -1) {
-                    tocList.add(title to (pageNumber + 1))
-                }
-                currentOutlineItem = currentOutlineItem.nextSibling
-            }
-            tocList.sortBy { it.second }
-        } catch (_: Exception) {
-            return emptyList()
-        }
-        return tocList
-    }
-
-    private fun resolveBookmarkPageNumber(doc: PDDocument, bookmark: PDOutlineItem): Int {
-        try {
-            val page = when (val destination = bookmark.destination) {
-                is PDPageDestination -> destination.page ?: doc.getPage(destination.pageNumber)
-                is PDNamedDestination -> {
-                    val nameTree = doc.documentCatalog?.names?.dests
-                    val pageDest = nameTree?.getValue(destination.namedDestination)
-                    pageDest?.page
-                        ?: if (pageDest != null) doc.getPage(pageDest.pageNumber) else null
-                }
-
-                else -> {
-                    val action = bookmark.action
-                    if (action is PDActionGoTo) {
-                        when (val actionDest = action.destination) {
-                            is PDPageDestination -> actionDest.page
-                                ?: doc.getPage(actionDest.pageNumber)
-
-                            is PDNamedDestination -> {
-                                val nameTree = doc.documentCatalog?.names?.dests
-                                val pageDest = nameTree?.getValue(actionDest.namedDestination)
-                                pageDest?.page
-                                    ?: if (pageDest != null) doc.getPage(pageDest.pageNumber) else null
-                            }
-
-                            else -> null
-                        }
-                    } else null
-                }
-            }
-            return if (page != null) doc.pages.indexOf(page) else -1
-        } catch (_: Exception) {
-            return -1
-        }
-    }
-
-    private suspend fun processChaptersWithToc(
-        document: PDDocument,
-        bookId: String,
-        tocList: List<Pair<String, Int>>,
-        context: Context,
-        onProgress: suspend (progress: Int?, message: String) -> Unit
-    ) {
-        val totalChapters = tocList.size
-        tocList.forEachIndexed { index, tocEntry ->
-            val chapterTitle = tocEntry.first
-            val startPageNumber = tocEntry.second
-            val endPageNumber = if (index < tocList.size - 1) {
-                maxOf(startPageNumber, tocList[index + 1].second - 1)
-            } else {
-                document.numberOfPages
-            }
-
-            val progressPercent = ((index + 1).toFloat() / totalChapters * 100).toInt()
-            onProgress(
-                progressPercent,
-                context.getString(R.string.status_processing_progress_fmt, index + 1, totalChapters, chapterTitle.take(30))
-            )
-            saveTableOfContentEntry(bookId, chapterTitle, index)
-            if (startPageNumber !in 1..endPageNumber || startPageNumber > document.numberOfPages) {
-                saveEmptyChapterContent(bookId, chapterTitle, index)
-                return@forEachIndexed
-            }
-            val orderedStripper = OrderedContentStripper(
-                bookId = bookId,
-                chapterIndex = index,
-                saveImageFunc = { bitmap, baseFileName ->
-                    BitmapUtil.saveBitmapToPrivateStorage(
-                        context = context,
-                        bitmap = bitmap,
-                        compressType = Bitmap.CompressFormat.JPEG,
-                        quality = 80,
-                        filenameWithoutExtension = baseFileName
-                    )
-                }
-            )
-            orderedStripper.startPage = startPageNumber
-            orderedStripper.endPage = endPageNumber
-
-            val orderedPageElements: List<PageContentElement> = try {
-                orderedStripper.getText(document)
-                orderedStripper.getOrderedContent()
-            } catch (_: Exception) {
-                saveErrorChapterContent(
-                    bookId,
-                    chapterTitle,
-                    index,
-                    context.getString(R.string.error_processing_content)
-                )
-                return@forEachIndexed
-            }
-            val chapterContentList = orderedPageElements.mapNotNull {
-                when (it) {
-                    is PageContentElement.Text -> it.text.takeIf { txt -> txt.isNotBlank() }
-                    is PageContentElement.Image -> it.path.takeIf { path -> !path.startsWith("error_") }
-                }
-            }
-
-            if (chapterContentList.isNotEmpty()) {
-                saveChapterContent(bookId, chapterTitle, index, chapterContentList)
-                val imagePathsInChapter = chapterContentList.filter {
-                    it.contains("${bookId}_chapter${index}") && it.endsWith(".webp")
-                }
-                if (imagePathsInChapter.isNotEmpty()) {
-                    imagePathRepository.saveImagePath(bookId, imagePathsInChapter)
-                }
-            } else {
-                saveEmptyChapterContent(bookId, chapterTitle, index)
-            }
-        }
-    }
-
-    private suspend fun processPagesAsImages(
-        tempPdfFile: File,
-        bookId: String,
-        originalFileName: String,
-        context: Context,
-        onProgress: suspend (progress: Int?, message: String) -> Unit
-    ) {
-        val pagesPerChapter = 15
-        var pfd: ParcelFileDescriptor? = null
-        val allSavedImagePaths = mutableListOf<String>()
-        val currentChapterImagePaths = mutableListOf<String>()
-        var chapterIndexCounter = 0
-        var currentBatchStartPageNumber = 1
-        try {
-            pfd = ParcelFileDescriptor.open(tempPdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            PdfRenderer(pfd).use { renderer ->
-                val actualTotalPages = renderer.pageCount
-
-                for (pageIndex in 0 until actualTotalPages) {
-                    val pageNumber = pageIndex + 1
-                    val progressPercent = (pageNumber.toFloat() / actualTotalPages * 100).toInt()
-                    onProgress(progressPercent, context.getString(R.string.placeholder_pdf_page_range_fmt, pageNumber, actualTotalPages))
-
-                    var pageImagePath: String? = null
-                    try {
-                        renderer.openPage(pageIndex).use { page ->
-                            val bitmap = try {
-                                createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
-                            } catch (oom: OutOfMemoryError) {
-                                throw oom
-                            }
-                            val canvas = Canvas(bitmap)
-                            canvas.drawColor(Color.WHITE)
-                            try {
-                                page.render(
-                                    bitmap,
-                                    null,
-                                    null,
-                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                                )
-                            } catch (oom: OutOfMemoryError) {
-                                bitmap.recycle()
-                                throw oom
-                            }
-                            pageImagePath = BitmapUtil.saveBitmapToPrivateStorage(
-                                context = context,
-                                bitmap = bitmap,
-                                compressType = Bitmap.CompressFormat.PNG,
-                                quality = 100,
-                                filenameWithoutExtension = "${bookId}_page_${pageNumber}"
-                            ).also { bitmap.recycle() }
-                        }
-                    } catch (_: Exception) {
-                        pageImagePath = null
-                    }
-
-                    if (pageImagePath != null && !pageImagePath!!.startsWith("error_")) {
-                        currentChapterImagePaths.add(pageImagePath!!)
-                        allSavedImagePaths.add(pageImagePath!!)
-                    }
-                    val isEndOfBatch = (pageNumber % pagesPerChapter == 0)
-                    val isEndOfDocument = (pageNumber == actualTotalPages)
-                    if (isEndOfBatch || isEndOfDocument) {
-                        if (currentChapterImagePaths.isNotEmpty()) {
-                            val chapterTitle = if (currentBatchStartPageNumber == pageNumber) {
-                                context.getString(R.string.placeholder_pdf_page_fmt, currentBatchStartPageNumber)
-                            } else {
-                                context.getString(R.string.placeholder_pdf_page_range_fmt, currentBatchStartPageNumber, pageNumber)
-                            }
-                            saveTableOfContentEntry(bookId, chapterTitle, chapterIndexCounter)
-                            saveChapterContent(
-                                bookId = bookId,
-                                title = chapterTitle,
-                                index = chapterIndexCounter,
-                                content = currentChapterImagePaths.toList()
-                            )
-                            chapterIndexCounter++
-                            currentChapterImagePaths.clear()
-                            currentBatchStartPageNumber = pageNumber + 1
-
-                        } else {
-                            currentBatchStartPageNumber = pageNumber + 1
-                        }
-                    }
-                }
-                if (allSavedImagePaths.isNotEmpty()) {
-                    imagePathRepository.saveImagePath(bookId, allSavedImagePaths)
-                } else {
-                    if (chapterIndexCounter == 0) {
-                        saveErrorChapterContent(
-                            bookId = bookId,
-                            title = originalFileName.takeUnless { it.isBlank() } ?: context.getString(R.string.placeholder_pdf_content),
-                            index = 0,
-                            errorMessage = context.getString(R.string.error_no_content)
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            if (chapterIndexCounter == 0) {
-                saveErrorChapterContent(
-                    bookId = bookId,
-                    title = originalFileName.takeUnless { it.isBlank() } ?: context.getString(R.string.placeholder_pdf_content),
-                    index = 0,
-                    errorMessage = context.getString(R.string.error_content_load_fmt, e.message ?: "Unknown error")
-                )
-            }
+        val outcome = try {
+            if (uriString == null) Outcome.Failed(R.string.error_read_file) else importPdf(uriString, mode)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { removeInsertedBook() }
             throw e
-        } finally {
-            try {
-                pfd?.close()
-            } catch (_: IOException) {
+        } catch (_: OutOfMemoryError) {
+            Outcome.Failed(R.string.error_out_of_memory)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Outcome.Failed(R.string.error_unexpected)
+        }
+        if (outcome is Outcome.Failed) removeInsertedBook()
+
+        sendCompletionNotification(outcome)
+        Result.success()
+    }
+
+    private suspend fun importPdf(uriString: String, mode: Mode): Outcome {
+        updateProgressNotification(context.getString(R.string.status_reading_file), null)
+        val copy = File.createTempFile("pdf_import_", ".pdf", context.cacheDir)
+        try {
+            val copied = context.contentResolver.openInputStream(uriString.toUri())?.use { input ->
+                copy.outputStream().use { input.copyTo(it) }
             }
+            if (copied == null) return Outcome.Failed(R.string.error_read_file)
+
+            val document = try {
+                PDDocument.load(copy, MemoryUsageSetting.setupTempFileOnly())
+            } catch (_: InvalidPasswordException) {
+                return Outcome.Failed(R.string.error_pdf_password)
+            } catch (e: IOException) {
+                if (mode == Mode.TEXT) return Outcome.Failed(R.string.error_invalid_format)
+                null
+            }
+            return try {
+                openRenderer(copy).use { renderer ->
+                    if (renderer == null && mode == Mode.PAGES) return Outcome.Failed(R.string.error_invalid_format)
+                    importDocument(uriString, mode, document, renderer)
+                }
+            } catch (_: SecurityException) {
+                Outcome.Failed(R.string.error_pdf_password)
+            } finally {
+                document?.close()
+            }
+        } finally {
+            copy.delete()
         }
     }
 
-    private suspend fun saveBookInfo(
-        bookID: String,
-        title: String,
+    /** Null when Android cannot render the file. A password-locked file throws [SecurityException] instead. */
+    private fun openRenderer(file: File): PdfRenderer? {
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        return try {
+            PdfRenderer(descriptor)
+        } catch (e: SecurityException) {
+            descriptor.close()
+            throw e
+        } catch (_: IOException) {
+            descriptor.close()
+            null
+        }
+    }
+
+    private suspend fun importDocument(uriString: String, mode: Mode, document: PDDocument?, renderer: PdfRenderer?): Outcome {
+        updateProgressNotification(context.getString(R.string.status_analyzing), null)
+        val pageCount = document?.numberOfPages ?: renderer?.pageCount ?: 0
+        val plan = PdfChapterPlanner.plan(pageCount, document?.let(::readOutline).orEmpty())
+        if (plan.isEmpty()) return Outcome.Failed(R.string.error_no_content)
+
+        val info = document?.documentInformation
+        finalBookTitle = PdfBookTitle.choose(info?.title, fileName)
+        val authors = info?.author?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        finalBookId = bookIdOf(finalBookTitle + authors.joinToString(prefix = "|", separator = "|") + "|$pageCount")
+
+        val existing = findExistingBook()
+        if (existing != null) {
+            if (isComplete(existing)) return Outcome.Failed(R.string.error_book_already_exists)
+            removeBook(existing)
+        }
+
+        val coverPath = renderer?.let { renderPage(it, 0, COVER_WIDTH, "cover_$finalBookId") }
+        insertBook(uriString, authors, info?.subject, plan.size, mode, coverPath)
+
+        return when (mode) {
+            Mode.PAGES -> importPages(renderer!!, plan)
+            Mode.TEXT -> importText(document!!, plan)
+        }
+    }
+
+    private suspend fun importPages(renderer: PdfRenderer, plan: List<PdfChapterPlan>): Outcome {
+        val pageCount = plan.last().lastPage + 1
+        var unreadable = 0
+        var chapterCount = 0
+        plan.forEach { chapter ->
+            val paths = (chapter.firstPage..chapter.lastPage).mapNotNull { pageIndex ->
+                updateProgressNotification(
+                    context.getString(R.string.placeholder_pdf_page_range_fmt, pageIndex + 1, pageCount),
+                    (pageIndex + 1) * 100 / pageCount
+                )
+                renderPage(renderer, pageIndex, PAGE_WIDTH, "image_${finalBookId}_page_${pageIndex + 1}")
+                    .also { if (it == null) unreadable++ }
+            }
+            if (paths.isEmpty()) return@forEach
+            saveChapter(titleOf(chapter), chapterCount, paths, paths)
+            chapterCount++
+        }
+        return finish(chapterCount, Mode.PAGES, unreadable)
+    }
+
+    private suspend fun importText(document: PDDocument, plan: List<PdfChapterPlan>): Outcome {
+        val savedImages = mutableMapOf<COSBase, String>()
+        var imageCount = 0
+        var unreadable = 0
+        var chapterCount = 0
+        plan.forEachIndexed { planIndex, chapter ->
+            val title = titleOf(chapter)
+            updateProgressNotification(
+                context.getString(R.string.status_processing_progress_fmt, planIndex + 1, plan.size, title.take(30)),
+                (planIndex + 1) * 100 / plan.size
+            )
+            val newImages = mutableListOf<String>()
+            val stripper = PdfContentStripper(savedImages, MAX_IMAGE_WIDTH) { bitmap, hasTransparency ->
+                // JPEG has no alpha, and Android fills it with black.
+                val format = if (hasTransparency) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                saveBitmap(bitmap, "image_${finalBookId}_${imageCount++}", format)?.also(newImages::add)
+            }
+            val content = try {
+                stripper.extract(document, chapter.firstPage, chapter.lastPage)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                unreadable++
+                imagePathRepository.saveImagePath(finalBookId, newImages)
+                return@forEachIndexed
+            }
+            if (content.isEmpty()) return@forEachIndexed
+            saveChapter(title, chapterCount, content, newImages)
+            chapterCount++
+        }
+        return finish(chapterCount, Mode.TEXT, unreadable)
+    }
+
+    private suspend fun finish(chapterCount: Int, mode: Mode, unreadable: Int): Outcome {
+        if (chapterCount == 0) return Outcome.Failed(R.string.error_no_content)
+        bookRepository.saveBookInfoTotalChapter(finalBookId, chapterCount)
+        return Outcome.Imported(mode, unreadable)
+    }
+
+    private fun titleOf(chapter: PdfChapterPlan): String = chapter.title ?: if (chapter.firstPage == chapter.lastPage) {
+        context.getString(R.string.placeholder_pdf_page_fmt, chapter.firstPage + 1)
+    } else {
+        context.getString(R.string.placeholder_pdf_page_range_fmt, chapter.firstPage + 1, chapter.lastPage + 1)
+    }
+
+    /**
+     * Renders a page [width] pixels wide on white, as pages assume paper behind them, and stores it as JPEG. Returns null
+     * when the page could not be rendered or stored.
+     */
+    private fun renderPage(renderer: PdfRenderer, index: Int, width: Int, name: String): String? = try {
+        renderer.openPage(index).use { page ->
+            if (page.width <= 0 || page.height <= 0) return null
+            var scale = width.toFloat() / page.width
+            if (page.height * scale > MAX_PAGE_HEIGHT) scale = MAX_PAGE_HEIGHT.toFloat() / page.height
+            val bitmap = createBitmap((page.width * scale).roundToInt(), (page.height * scale).roundToInt())
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, Matrix().apply { setScale(scale, scale) }, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            saveBitmap(bitmap, name, Bitmap.CompressFormat.JPEG)
+        }
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (e: Exception) {
+        if (e is SecurityException) throw e
+        null
+    }
+
+    /** Stores and recycles [bitmap]; null when it could not be written. */
+    private fun saveBitmap(bitmap: Bitmap, name: String, format: Bitmap.CompressFormat): String? {
+        val path = BitmapUtil.saveBitmapToPrivateStorage(
+            context = context,
+            bitmap = bitmap,
+            compressType = format,
+            quality = 85,
+            filenameWithoutExtension = name
+        )
+        bitmap.recycle()
+        return path.takeUnless { it.startsWith("error") }
+    }
+
+    /** The outline's entries in document order, each with the page it points at; one pointing nowhere is left out. */
+    private fun readOutline(document: PDDocument): List<PdfOutlineEntry> {
+        val entries = mutableListOf<PdfOutlineEntry>()
+        val visited = HashSet<PDOutlineItem>()
+        fun walk(first: PDOutlineItem?, depth: Int) {
+            var item = first
+            while (item != null && entries.size < MAX_OUTLINE_ENTRIES && visited.add(item)) {
+                val pageIndex = pageIndexOf(document, item)
+                if (pageIndex >= 0) entries += PdfOutlineEntry(item.title, pageIndex, depth)
+                walk(item.firstChild, depth + 1)
+                item = item.nextSibling
+            }
+        }
+        try {
+            walk(document.documentCatalog?.documentOutline?.firstChild, 0)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return entries
+    }
+
+    private fun pageIndexOf(document: PDDocument, item: PDOutlineItem): Int = try {
+        val destination = item.destination ?: (item.action as? PDActionGoTo)?.destination
+        pageOf(document, destination)?.let { document.pages.indexOf(it) } ?: -1
+    } catch (_: Exception) {
+        -1
+    }
+
+    private fun pageOf(document: PDDocument, destination: PDDestination?): PDPage? {
+        val pageDestination = when (destination) {
+            is PDPageDestination -> destination
+            is PDNamedDestination -> document.documentCatalog?.findNamedDestinationPage(destination)
+            else -> null
+        } ?: return null
+        return pageDestination.page ?: pageDestination.pageNumber.takeIf { it >= 0 }?.let(document::getPage)
+    }
+
+    private suspend fun saveChapter(title: String, index: Int, content: List<String>, imagePaths: List<String>) {
+        tableOfContentsRepository.saveTableOfContent(
+            TableOfContentEntity(bookId = finalBookId, title = title, index = index)
+        )
+        chapterRepository.saveChapterContent(
+            ChapterContentEntity(tocId = index, bookId = finalBookId, chapterTitle = title, content = content)
+        )
+        if (imagePaths.isNotEmpty()) imagePathRepository.saveImagePath(finalBookId, imagePaths)
+    }
+
+    private fun bookIdOf(identity: String): String =
+        BigInteger(1, MessageDigest.getInstance("MD5").digest(identity.toByteArray()))
+            .toString(16)
+            .padStart(32, '0')
+
+    /** PDFs imported by older versions are identified by their file name, so they are looked up that way too. */
+    private suspend fun findExistingBook(): Book? =
+        bookRepository.getBook(finalBookId) ?: bookRepository.getBook(bookIdOf(fileName))
+
+    private suspend fun isComplete(book: Book): Boolean =
+        tableOfContentsRepository.getTableOfContents(book.id).size >= book.totalChapter
+
+    private suspend fun insertBook(
+        uriString: String,
         authors: List<String>,
-        coverImagePath: String?,
-        totalChapters: Int,
-        storagePath: String,
-        fileType: String
-    ): Long {
-        val bookEntity = BookEntity(
-            bookId = bookID,
-            title = title,
-            coverImagePath = coverImagePath!!,
-            authors = authors,
-            description = null,
-            totalChapter = totalChapters,
-            currentChapter = 0,
-            currentParagraph = 0,
-            storagePath = storagePath,
-            isEditable = false,
-            fileType = fileType
-        )
-        return bookRepository.insertBook(bookEntity)
-    }
-
-    private suspend fun saveTableOfContentEntry(
-        bookId: String,
-        title: String,
-        index: Int
-    ): Long {
-        val tocEntity = TableOfContentEntity(
-            bookId = bookId,
-            title = title,
-            index = index
-        )
-        return tableOfContentsRepository.saveTableOfContent(tocEntity)
-    }
-
-    private suspend fun saveChapterContent(
-        bookId: String,
-        title: String,
-        index: Int,
-        content: List<String>
+        description: String?,
+        plannedChapters: Int,
+        mode: Mode,
+        coverPath: String?,
     ) {
-        val chapterEntity = ChapterContentEntity(
-            tocId = index,
-            bookId = bookId,
-            chapterTitle = title,
-            content = content,
+        val coverImagePath = coverPath ?: "error"
+        bookRepository.insertBook(
+            BookEntity(
+                bookId = finalBookId,
+                title = finalBookTitle,
+                coverImagePath = coverImagePath,
+                authors = authors,
+                description = description?.takeIf { it.isNotBlank() },
+                totalChapter = plannedChapters,
+                currentChapter = 0,
+                currentParagraph = 0,
+                isFavorite = false,
+                storagePath = uriString,
+                isEditable = false,
+                fileType = mode.fileType
+            )
         )
-        chapterRepository.saveChapterContent(chapterEntity)
+        insertedBook = true
+        bookRepository.updateRecentRead(finalBookId)
+        imagePathRepository.saveImagePath(finalBookId, listOf(coverImagePath))
     }
 
-    private suspend fun saveEmptyChapterContent(bookId: String, title: String, index: Int) {
-        saveChapterContent(bookId, title, index, emptyList())
+    private suspend fun removeInsertedBook() {
+        if (!insertedBook) return
+        bookRepository.getBook(finalBookId)?.let { removeBook(it) }
+        insertedBook = false
     }
 
-    private suspend fun saveErrorChapterContent(
-        bookId: String,
-        title: String,
-        index: Int,
-        errorMessage: String
-    ) {
-        saveChapterContent(bookId, title, index, listOf(errorMessage))
+    private suspend fun removeBook(book: Book) {
+        imagePathRepository.getImagePathsByBookIds(listOf(book.id)).forEach {
+            BitmapUtil.deleteImageFromPrivateStorage(it.imagePath)
+        }
+        imagePathRepository.deleteByBookIds(listOf(book.id))
+        bookRepository.deleteBooks(listOf(book))
     }
 
-    private fun createNotificationChannelIfNeeded(channelId: String, channelName: String) {
+    private fun createNotificationChannel(channelId: String, channelName: String) {
         if (notificationManager.getNotificationChannel(channelId) == null) {
             val importance =
                 if (channelId == PROGRESS_CHANNEL_ID) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
             val channel = NotificationChannel(channelId, channelName, importance).apply {
-                description = "Notifications for book import process"
+                description = context.getString(R.string.channel_import_desc)
                 if (channelId == PROGRESS_CHANNEL_ID) setSound(null, null)
             }
             notificationManager.createNotificationChannel(channel)
         }
     }
 
-    private fun createProgressNotificationBuilder(
-        fileName: String,
-        message: String
-    ): NotificationCompat.Builder {
-        val displayFileName = fileName.substringBeforeLast(".")
+    private fun createProgressNotificationBuilder(name: String, message: String): NotificationCompat.Builder {
+        val displayName = name.substringBeforeLast('.')
         return NotificationCompat.Builder(context, PROGRESS_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_foreground)
-            .setContentTitle(context.getString(R.string.notification_title_importing_fmt, displayFileName.take(35) + if (displayFileName.length > 35) "..." else ""))
+            .setContentTitle(
+                context.getString(
+                    R.string.notification_title_importing_fmt,
+                    displayName.take(35) + if (displayName.length > 35) "..." else ""
+                )
+            )
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
     }
 
-    private suspend fun updateProgressNotification(
-        fileName: String,
-        message: String,
-        progress: Int?
-    ) {
-        val builder = createProgressNotificationBuilder(fileName, message)
-        if (progress != null) {
-            builder.setProgress(100, progress.coerceIn(0, 100), false)
-        } else {
-            builder.setProgress(0, 0, true)
-        }
+    private suspend fun updateProgressNotification(message: String, progress: Int?) {
+        val builder = createProgressNotificationBuilder(finalBookTitle.ifEmpty { fileName }, message)
+        if (progress != null) builder.setProgress(100, progress.coerceIn(0, 100), false)
+        else builder.setProgress(0, 0, true)
         try {
             setForeground(getForegroundInfoCompat(builder.build()))
         } catch (_: Exception) {
@@ -655,25 +460,25 @@ class PDFImportWorker(
         }
     }
 
-    private fun sendCompletionNotification(
-        isSuccess: Boolean, bookTitle: String?, failureReason: String? = null
-    ) {
-        val title = if (isSuccess) context.getString(R.string.result_success_title) else context.getString(R.string.result_failed_title)
-        val defaultTitle = bookTitle ?: context.getString(R.string.error_default_title)
-        val userFriendlyReason = when {
-            failureReason == null -> null
-            failureReason.contains("Book already imported") -> context.getString(R.string.error_book_already_exists)
-            failureReason.contains("No valid image entries found") -> context.getString(R.string.error_no_content)
-            failureReason.contains("Failed to open InputStream") -> context.getString(R.string.error_read_file)
-            failureReason.contains("OutOfMemoryError") -> context.getString(R.string.error_out_of_memory)
-            failureReason.contains("PDF document has no pages") -> context.getString(R.string.error_no_content)
-            else -> context.getString(R.string.error_unexpected)
-        }
-
-        val text = when {
-            isSuccess -> context.getString(R.string.result_success_msg_fmt, defaultTitle)
-            userFriendlyReason != null -> context.getString(R.string.error_detailed_fmt, defaultTitle, userFriendlyReason)
-            else -> context.getString(R.string.error_generic_fmt, defaultTitle)
+    private fun sendCompletionNotification(outcome: Outcome) {
+        val displayTitle = finalBookTitle.ifEmpty { fileName.substringBeforeLast('.') }
+            .ifEmpty { context.getString(R.string.error_default_title) }
+        val title = context.getString(
+            if (outcome is Outcome.Imported) R.string.result_success_title else R.string.result_failed_title
+        )
+        val text = when (outcome) {
+            is Outcome.Imported -> if (outcome.unreadable == 0) {
+                context.getString(R.string.result_success_msg_fmt, displayTitle)
+            } else {
+                context.resources.getQuantityString(
+                    if (outcome.mode == Mode.PAGES) R.plurals.result_partial_pages_msg_fmt else R.plurals.result_partial_msg_fmt,
+                    outcome.unreadable,
+                    displayTitle,
+                    outcome.unreadable
+                )
+            }
+            is Outcome.Failed ->
+                context.getString(R.string.error_detailed_fmt, displayTitle, context.getString(outcome.reason))
         }
         val builder = NotificationCompat.Builder(context, COMPLETION_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_foreground)
@@ -686,143 +491,11 @@ class PDFImportWorker(
         notificationManager.cancel(notificationId)
     }
 
-    private fun getDisplayNameFromUri(context: Context, uri: Uri?): String? {
-        if (uri == null) return null
-        var displayName: String? = null
-        try {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex != -1) {
-                        displayName = cursor.getString(nameIndex)
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return displayName
-    }
-
     private fun getForegroundInfoCompat(notification: Notification): ForegroundInfo {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(notificationId, notification, FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             ForegroundInfo(notificationId, notification)
-        }
-    }
-
-    private class OrderedContentStripper(
-        private val bookId: String,
-        private val chapterIndex: Int,
-        private val saveImageFunc: (bitmap: Bitmap, baseFileName: String) -> String
-    ) : PDFTextStripper() {
-
-        private val pageContentList = mutableListOf<PageContentElement>()
-        private var currentPageNumberForImages: Int = 0
-        private var imageCounterOnPage: Int = 0
-        private val currentTextParagraph = StringBuilder()
-
-        init {
-            lineSeparator = " "
-            sortByPosition = true
-        }
-
-        fun getOrderedContent(): List<PageContentElement> {
-            flushTextBuffer()
-            return pageContentList.toList()
-        }
-
-        override fun startPage(page: PDPage?) {
-            super.startPage(page)
-            flushTextBuffer()
-            currentPageNumberForImages = currentPageNo
-            imageCounterOnPage = 0
-        }
-
-        override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
-            currentTextParagraph.append(text ?: "")
-        }
-
-        @Throws(IOException::class)
-        override fun processOperator(operator: Operator, operands: List<COSBase>) {
-            val operation: String = operator.name
-            if ("Do" == operation && operands.isNotEmpty()) {
-                val objectName = operands.firstOrNull() as? COSName
-                if (objectName != null) {
-                    val xObject: PDXObject? = try {
-                        resources?.getXObject(objectName)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (xObject is PDImageXObject) {
-                        flushTextBuffer()
-                        try {
-                            val bitmap = try {
-                                xObject.image
-                            } catch (_: OutOfMemoryError) {
-                                null
-                            }
-
-                            if (bitmap != null) {
-                                val imageFileNameBase = "${bookId}_chapter${chapterIndex}"
-                                val imagePath = saveImageInternal(bitmap, imageFileNameBase)
-                                pageContentList.add(PageContentElement.Image(imagePath))
-                                imageCounterOnPage++
-                            } else {
-                                pageContentList.add(PageContentElement.Text("[Image not loaded: ${objectName.name}]"))
-                            }
-                        } catch (_: Exception) {
-                            pageContentList.add(PageContentElement.Text("[Error processing image: ${objectName.name}]"))
-                        }
-                        return
-                    }
-                }
-            }
-            super.processOperator(operator, operands)
-        }
-
-        override fun writeLineSeparator() {
-            currentTextParagraph.append(" ")
-        }
-
-        override fun writeParagraphSeparator() {
-            flushTextBuffer()
-        }
-
-        override fun endPage(page: PDPage?) {
-            flushTextBuffer()
-            super.endPage(page)
-        }
-
-        /** Saves the image using the provided function and handles potential errors. */
-        private fun saveImageInternal(bitmap: Bitmap, baseFileName: String): String {
-            val uniqueFileName =
-                "${baseFileName}_p${currentPageNumberForImages}_img${imageCounterOnPage}"
-            return try {
-                saveImageFunc(bitmap, uniqueFileName)
-            } catch (_: Exception) {
-                "error_saving_image_${UUID.randomUUID()}"
-            }
-        }
-
-        /** Adds the buffered text (if any) to the content list as a Text element. */
-        private fun flushTextBuffer() {
-            if (currentTextParagraph.isNotEmpty()) {
-                val cleanedText = currentTextParagraph.toString()
-                    .replace("\t", " ")
-                    .replace(Regex("\\s{2,}"), " ")
-                    .trim()
-                if (cleanedText.isNotBlank()) {
-                    pageContentList.add(PageContentElement.Text(cleanedText))
-                }
-                currentTextParagraph.setLength(0)
-            }
         }
     }
 }

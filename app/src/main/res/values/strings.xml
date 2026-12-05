@@ -52,6 +52,7 @@
     <string name="error_detailed_fmt">Failed to import \'%1$s\': %2$s</string>
     <string name="error_book_already_exists">This book is already in your library.</string>
     <string name="error_read_file">Could not read the source file.</string>
+    <string name="error_pdf_password">This PDF is locked with a password.</string>
     <string name="error_book_protected">This book is protected by DRM and cannot be imported.</string>
     <string name="error_invalid_format">File format is invalid or corrupted.</string>
     <string name="error_no_content">No valid chapters or content found.</string>
