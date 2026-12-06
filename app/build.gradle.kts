@@ -61,6 +61,13 @@ android {
             )
             signingConfig = signingConfigs.getByName("release")
         }
+        // Release code signed with the debug key, so it installs over a debug build without losing the library and
+        // performance can be measured on the development phone.
+        create("profile") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
     }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true

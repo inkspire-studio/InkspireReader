@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -61,6 +62,8 @@ import com.inkspire.ebookreader.ui.bookcontent.drawer.note.NoteAction
 import com.inkspire.ebookreader.ui.bookcontent.root.BookContentDataAction
 import com.inkspire.ebookreader.ui.bookcontent.styling.getHighlightColors
 import com.inkspire.ebookreader.util.HighlightUtil
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
@@ -84,9 +87,10 @@ fun ParagraphComponent(
     val scope = rememberCoroutineScope()
 
     val stylingState by styleVM.state.collectAsStateWithLifecycle()
-    val ttsHighlightRange by ttsVM.currentHighlightRange.collectAsStateWithLifecycle()
-    val readingOffset by ttsVM.currentReadingWordOffset.collectAsStateWithLifecycle()
-    val contentState by contentVM.state.collectAsStateWithLifecycle()
+    // Read in drawing and in an effect only: they change with every word spoken.
+    val ttsHighlightRange = ttsVM.currentHighlightRange.collectAsStateWithLifecycle()
+    val readingOffset = ttsVM.currentReadingWordOffset.collectAsStateWithLifecycle()
+    val currentOnRequestScrollToOffset by rememberUpdatedState(onRequestScrollToOffset)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var userSelectionRange by remember { mutableStateOf<TextRange?>(null) }
@@ -101,11 +105,8 @@ fun ParagraphComponent(
     var dragStartAnchor by remember { mutableStateOf(Offset.Zero) }
     var dragTotalDistance by remember { mutableStateOf(Offset.Zero) }
 
-    val activeTtsRange by rememberUpdatedState(
-        if (isTTSHighlighted()) ttsHighlightRange else TextRange.Zero
-    )
-
-    val paragraphBgColor = if (isTTSHighlighted()) stylingState.drawerContainerColor else Color.Transparent
+    val isTTSHighlighted = isTTSHighlighted()
+    val paragraphBgColor = if (isTTSHighlighted) stylingState.drawerContainerColor else Color.Transparent
     val textStyle = remember(stylingState.stylePreferences) {
         TextStyle(
             textIndent = if (stylingState.stylePreferences.textIndent)
@@ -121,10 +122,13 @@ fun ParagraphComponent(
         )
     }
 
-    LaunchedEffect(contentState.activeSelectionIndex) {
-        if (contentState.activeSelectionIndex != index) {
-            userSelectionRange = null
-            showSelectionPopup = false
+    // Collected here rather than in composition: the reader's state changes whenever a paragraph scrolls into view.
+    LaunchedEffect(contentVM, index) {
+        contentVM.state.map { it.activeSelectionIndex }.distinctUntilChanged().collect { activeIndex ->
+            if (activeIndex != index) {
+                userSelectionRange = null
+                showSelectionPopup = false
+            }
         }
     }
 
@@ -142,7 +146,8 @@ fun ParagraphComponent(
                 .fillMaxWidth()
                 .onGloballyPositioned { coordinates ->
                     layoutCoordinates = coordinates
-                    textPositionInWindow = coordinates.positionInWindow()
+                    // Only a selection's menu needs it, and writing it for every paragraph on every frame of a swipe costs.
+                    if (userSelectionRange != null) textPositionInWindow = coordinates.positionInWindow()
                 }
                 .drawBehind {
                     val layout = textLayoutResult ?: return@drawBehind
@@ -176,6 +181,7 @@ fun ParagraphComponent(
                         }
                     }
 
+                    val activeTtsRange = if (isTTSHighlighted) ttsHighlightRange.value else TextRange.Zero
                     if (activeTtsRange.start != activeTtsRange.end) {
                         val ttsPath = layout.getPathForRange(
                             activeTtsRange.start.fastCoerceIn(0, text.length),
@@ -198,6 +204,7 @@ fun ParagraphComponent(
                     detectDragGesturesAfterLongPress(
                         onDragStart = { startOffset ->
                             contentVM.onAction(BookChapterContentAction.SetActiveSelectionIndex(index))
+                            textPositionInWindow = layoutCoordinates?.positionInWindow() ?: Offset.Zero
 
                             val layout = textLayoutResult ?: return@detectDragGesturesAfterLongPress
                             dragStartOffset = startOffset
@@ -397,12 +404,14 @@ fun ParagraphComponent(
         }
     }
 
-    LaunchedEffect(readingOffset, isTTSHighlighted(), textLayoutResult) {
-        if (isTTSHighlighted() && textLayoutResult != null) {
-            val layout = textLayoutResult!!
-            val coercedOffset = readingOffset.fastCoerceIn(0, layout.layoutInput.text.length)
-            val cursorRect = layout.getCursorRect(coercedOffset)
-            onRequestScrollToOffset(cursorRect.bottom)
+    // The word being read is followed here rather than read in composition, so speech does not recompose every paragraph.
+    // The layout is read inside too, not as a key: as a key it recomposes every paragraph once more when its layout arrives.
+    LaunchedEffect(isTTSHighlighted) {
+        if (!isTTSHighlighted) return@LaunchedEffect
+        snapshotFlow { textLayoutResult to readingOffset.value }.collect { (layout, offset) ->
+            if (layout == null) return@collect
+            val cursorRect = layout.getCursorRect(offset.fastCoerceIn(0, layout.layoutInput.text.length))
+            currentOnRequestScrollToOffset(cursorRect.bottom)
         }
     }
 

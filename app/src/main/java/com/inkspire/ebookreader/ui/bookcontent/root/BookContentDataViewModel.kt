@@ -7,6 +7,7 @@ import com.inkspire.ebookreader.domain.model.Book
 import com.inkspire.ebookreader.domain.model.Chapter
 import com.inkspire.ebookreader.domain.usecase.BookContentUseCase
 import com.inkspire.ebookreader.util.HighlightUtil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -87,17 +89,14 @@ class BookContentDataViewModel(
 
     fun onAction(action: BookContentDataAction) {
         when(action) {
-            is BookContentDataAction.LoadChapter -> {
+            is BookContentDataAction.LoadChapter -> loadChapter(action.index)
+            is BookContentDataAction.KeepChaptersAround -> {
                 releaseChaptersFarFrom(action.index)
-                if (chapterJobs[action.index]?.isActive == true) return
-                chapterJobs[action.index] = bookContentUseCase.getChapterContentFlow(bookId, action.index)
-                    .map { chapter ->
-                        if (chapter == null) UiState.Empty else UiState.Success { chapter }
-                    }
-                    .onStart { updateChapterState(action.index, UiState.Loading) }
-                    .catch { updateChapterState(action.index, UiState.Error(it)) }
-                    .onEach { state -> updateChapterState(action.index, state) }
-                    .launchIn(viewModelScope)
+                loadChapter(action.index)
+                for (distance in 1..KEPT_CHAPTER_DISTANCE) {
+                    loadChapter(action.index + distance)
+                    loadChapter(action.index - distance)
+                }
             }
             is BookContentDataAction.UpdateRecentChapterToDB -> {
                 viewModelScope.launch {
@@ -194,11 +193,28 @@ class BookContentDataViewModel(
         }
     }
 
+    /** Starts watching the chapter at [index], unless it is already watched or is not in the book. */
+    private fun loadChapter(index: Int) {
+        val totalChapter = (_state.value.bookState as? UiState.Success)?.data()?.totalChapter ?: Int.MAX_VALUE
+        if (index !in 0 until totalChapter) return
+        if (chapterJobs[index]?.isActive == true) return
+        chapterJobs[index] = bookContentUseCase.getChapterContentFlow(bookId, index)
+            .map { chapter ->
+                if (chapter == null) UiState.Empty else UiState.Success { chapter }
+            }
+            // Off the main thread: the chapter is filtered paragraph by paragraph, and chapters load while pages turn.
+            .flowOn(Dispatchers.Default)
+            .onStart { updateChapterState(index, UiState.Loading) }
+            .catch { updateChapterState(index, UiState.Error(it)) }
+            .onEach { state -> updateChapterState(index, state) }
+            .launchIn(viewModelScope)
+    }
+
     /**
-     * Stops watching, and forgets, the chapters more than [KEPT_CHAPTER_DISTANCE] away from [index]. The pager composes one
-     * page beyond each visible one, so mid-swipe four pages in a row are composed, each asking for its own chapter once:
-     * three either side of the latest request keeps every composed page loaded. A smaller distance would leave a composed
-     * page loading forever, since it does not ask again.
+     * Stops watching, and forgets, the chapters more than [KEPT_CHAPTER_DISTANCE] away from [index], the settled page.
+     * Mid-swipe the pager composes one page beyond each visible one and prefetches the page after that, so it reaches three
+     * pages from the settled one; each asks for its chapter once. Releasing relative to a page's own request instead would
+     * drop a chapter whose page is still composed on the other side, and that page would show loading until it left.
      */
     private fun releaseChaptersFarFrom(index: Int) {
         val far = chapterJobs.keys.filter { abs(it - index) > KEPT_CHAPTER_DISTANCE }

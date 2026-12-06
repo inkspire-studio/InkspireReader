@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -87,9 +88,10 @@ fun HeaderComponent(
     val scope = rememberCoroutineScope()
 
     val stylingState by styleVM.state.collectAsStateWithLifecycle()
-    val highlightRange by ttsVM.currentHighlightRange.collectAsStateWithLifecycle()
-    val readingOffset by ttsVM.currentReadingWordOffset.collectAsStateWithLifecycle()
-    val contentState by contentVM.state.collectAsStateWithLifecycle()
+    // Read in drawing and in an effect only: they change with every word spoken.
+    val highlightRange = ttsVM.currentHighlightRange.collectAsStateWithLifecycle()
+    val readingOffset = ttsVM.currentReadingWordOffset.collectAsStateWithLifecycle()
+    val currentOnRequestScrollToOffset by rememberUpdatedState(onRequestScrollToOffset)
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var userSelectionRange by remember { mutableStateOf<TextRange?>(null) }
@@ -104,11 +106,8 @@ fun HeaderComponent(
     var dragStartAnchor by remember { mutableStateOf(Offset.Zero) }
     var dragTotalDistance by remember { mutableStateOf(Offset.Zero) }
 
-    val activeTtsRange by rememberUpdatedState(
-        if (isTTSHighlighted()) highlightRange else TextRange.Zero
-    )
-
-    val paragraphBgColor = if (isTTSHighlighted()) stylingState.drawerContainerColor else Color.Transparent
+    val isTTSHighlighted = isTTSHighlighted()
+    val paragraphBgColor = if (isTTSHighlighted) stylingState.drawerContainerColor else Color.Transparent
     val annotatedText = remember(text) { AnnotatedString(text) }
 
     Box(
@@ -133,7 +132,8 @@ fun HeaderComponent(
                 .fillMaxWidth()
                 .onGloballyPositioned { coordinates ->
                     layoutCoordinates = coordinates
-                    textPositionInWindow = coordinates.positionInWindow()
+                    // Only a selection's menu needs it, and writing it for every paragraph on every frame of a swipe costs.
+                    if (userSelectionRange != null) textPositionInWindow = coordinates.positionInWindow()
                 }
                 .drawBehind {
                     val layout = textLayoutResult ?: return@drawBehind
@@ -170,6 +170,7 @@ fun HeaderComponent(
                         }
                     }
 
+                    val activeTtsRange = if (isTTSHighlighted) highlightRange.value else TextRange.Zero
                     if (activeTtsRange.start != activeTtsRange.end) {
                         val ttsPath = layout.getPathForRange(
                             activeTtsRange.start.fastCoerceIn(0, text.length),
@@ -196,6 +197,7 @@ fun HeaderComponent(
                     detectDragGesturesAfterLongPress(
                         onDragStart = { startOffset ->
                             contentVM.onAction(BookChapterContentAction.SetActiveSelectionIndex(index))
+                            textPositionInWindow = layoutCoordinates?.positionInWindow() ?: Offset.Zero
 
                             val layout = textLayoutResult ?: return@detectDragGesturesAfterLongPress
                             dragStartOffset = startOffset
@@ -395,12 +397,14 @@ fun HeaderComponent(
         }
     }
 
-    LaunchedEffect(readingOffset, isTTSHighlighted(), textLayoutResult) {
-        if (isTTSHighlighted() && textLayoutResult != null) {
-            val layout = textLayoutResult!!
-            val coercedOffset = readingOffset.fastCoerceIn(0, layout.layoutInput.text.length)
-            val cursorRect = layout.getCursorRect(coercedOffset)
-            onRequestScrollToOffset(cursorRect.bottom)
+    // The word being read is followed here rather than read in composition, so speech does not recompose every paragraph.
+    // The layout is read inside too, not as a key: as a key it recomposes every paragraph once more when its layout arrives.
+    LaunchedEffect(isTTSHighlighted) {
+        if (!isTTSHighlighted) return@LaunchedEffect
+        snapshotFlow { textLayoutResult to readingOffset.value }.collect { (layout, offset) ->
+            if (layout == null) return@collect
+            val cursorRect = layout.getCursorRect(offset.fastCoerceIn(0, layout.layoutInput.text.length))
+            currentOnRequestScrollToOffset(cursorRect.bottom)
         }
     }
 

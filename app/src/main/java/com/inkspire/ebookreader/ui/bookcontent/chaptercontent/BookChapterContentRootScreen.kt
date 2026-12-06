@@ -34,6 +34,7 @@ import com.inkspire.ebookreader.ui.bookcontent.common.LocalDrawerViewModel
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalSettingViewModel
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalStylingViewModel
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalTTSViewModel
+import com.inkspire.ebookreader.ui.bookcontent.common.collectSelectedAsState
 import com.inkspire.ebookreader.ui.bookcontent.composable.CustomFab
 import com.inkspire.ebookreader.ui.bookcontent.composable.KeepScreenOn
 import com.inkspire.ebookreader.ui.bookcontent.root.BookContentDataAction
@@ -42,8 +43,11 @@ import com.inkspire.ebookreader.ui.bookcontent.tts.TTSAction
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 @SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
 @Composable
@@ -59,29 +63,39 @@ fun BookChapterContentRootScreen(
     val ttsVM = LocalTTSViewModel.current
 
     val drawerState by drawerVM.state.collectAsStateWithLifecycle()
-    val bookContentDataState by dataVM.state.collectAsStateWithLifecycle()
     val stylingState by stylingVM.state.collectAsStateWithLifecycle()
     val settingState by settingVM.state.collectAsStateWithLifecycle()
     val autoScrollState by autoScrollVM.state.collectAsStateWithLifecycle()
+    // Read in composition only in parts, through collectSelectedAsState: the whole state changes whenever a paragraph scrolls
+    // into view, and reading it here would recompose the whole reader for it. The bars read it through providers.
     val bookChapterContentState by chapterContentVM.state.collectAsStateWithLifecycle()
-    val ttsPlaybackState by ttsVM.state.collectAsStateWithLifecycle()
+    val enableUndoButton by chapterContentVM.state.collectSelectedAsState { it.enableUndoButton }
+    val enablePagerScroll by chapterContentVM.state.collectSelectedAsState { it.enablePagerScroll }
+    val isTTSActivated by ttsVM.state.collectSelectedAsState { it.isActivated }
+    val tableOfContentState by dataVM.state.collectSelectedAsState { it.tableOfContentState }
 
     val pagerState = rememberPagerState(
-        initialPage = bookChapterContentState.currentChapterIndex,
+        initialPage = remember { chapterContentVM.state.value.currentChapterIndex },
         pageCount = { bookInfoProvider().totalChapter }
     )
     val lazyListStates = remember { mutableStateMapOf<Int, LazyListState>() }
     val hazeState = rememberHazeState()
     val hazeEnableProvider = { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !drawerState.visibility && !drawerState.isAnimating }
-    val tableOfContents = remember(bookContentDataState.tableOfContentState) {
-        if (bookContentDataState.tableOfContentState.isSuccess) {
-            (bookContentDataState.tableOfContentState as UiState.Success).data()
+    val tableOfContents = remember(tableOfContentState) {
+        if (tableOfContentState.isSuccess) {
+            (tableOfContentState as UiState.Success).data()
         } else {
             emptyList()
         }
     }
     var pendingScroll by remember {
         mutableStateOf<Pair<Int, Int>?>(null)
+    }
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            dataVM.onAction(BookContentDataAction.KeepChaptersAround(page))
+        }
     }
 
     LaunchedEffect(pagerState) {
@@ -92,15 +106,18 @@ fun BookChapterContentRootScreen(
             }
     }
 
-    LaunchedEffect(pagerState.targetPage) {
-        if (ttsPlaybackState.chapterIndex != pagerState.targetPage) {
-            ttsVM.onAction(TTSAction.UpdateCurrentChapterData(
-                pagerState.targetPage,
-                bookChapterContentState.currentChapterIndex
-            ))
+    // Followed off composition: the target page is derived from the scroll offset, which changes on every frame of a swipe.
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.targetPage }.collect { targetPage ->
+            if (ttsVM.state.value.chapterIndex != targetPage) {
+                ttsVM.onAction(TTSAction.UpdateCurrentChapterData(
+                    targetPage,
+                    chapterContentVM.state.value.currentChapterIndex
+                ))
+            }
+            chapterContentVM.onAction(BookChapterContentAction.UpdateCurrentChapterIndex(targetPage))
+            chapterContentVM.onAction(BookChapterContentAction.SetActiveSelectionIndex(null))
         }
-        chapterContentVM.onAction(BookChapterContentAction.UpdateCurrentChapterIndex(pagerState.targetPage))
-        chapterContentVM.onAction(BookChapterContentAction.SetActiveSelectionIndex(null))
     }
 
     LaunchedEffect(Unit) {
@@ -120,19 +137,21 @@ fun BookChapterContentRootScreen(
         }
     }
 
-    LaunchedEffect(ttsPlaybackState.chapterIndex) {
-        if (ttsPlaybackState.chapterIndex != -1 && ttsPlaybackState.chapterIndex != pagerState.currentPage) {
-            pagerState.animateScrollToPage(ttsPlaybackState.chapterIndex)
+    // Collected rather than read in composition, so a chapter turn does not recompose the reader.
+    LaunchedEffect(pagerState) {
+        ttsVM.state.map { it.chapterIndex }.distinctUntilChanged().collectLatest { ttsChapterIndex ->
+            if (ttsChapterIndex != -1 && ttsChapterIndex != pagerState.currentPage) {
+                pagerState.animateScrollToPage(ttsChapterIndex)
+            }
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, pendingScroll) {
-        val scroll = pendingScroll ?: return@LaunchedEffect
+    // The current page is waited for here rather than read in composition, where every page turn would recompose the reader.
+    LaunchedEffect(pendingScroll) {
+        val (page, paragraphIndex) = pendingScroll ?: return@LaunchedEffect
+        snapshotFlow { pagerState.currentPage }.first { it == page }
 
-        val (page, paragraphIndex) = scroll
-        if (pagerState.currentPage != page) return@LaunchedEffect
-
-        val listState = lazyListStates[page] ?: return@LaunchedEffect
+        val listState = snapshotFlow { lazyListStates[page] }.filterNotNull().first()
 
         snapshotFlow { listState.layoutInfo.totalItemsCount }
             .first { it > 0 }
@@ -160,7 +179,7 @@ fun BookChapterContentRootScreen(
             )
         },
         floatingActionButton = {
-            if (bookChapterContentState.enableUndoButton) {
+            if (enableUndoButton) {
                 CustomFab(
                     stylingState = stylingState,
                     onFabClick = {
@@ -197,15 +216,22 @@ fun BookChapterContentRootScreen(
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
-                    userScrollEnabled = bookChapterContentState.enablePagerScroll && !ttsPlaybackState.isActivated,
+                    userScrollEnabled = enablePagerScroll && !isTTSActivated,
                     beyondViewportPageCount = 1
                 ) { pageIndex ->
                     BookChapterContent(
                         bookInfoProvider = bookInfoProvider,
-                        initialParagraphIndex = { if (pageIndex == bookChapterContentState.currentChapterIndex) bookChapterContentState.firstVisibleItemIndex else 0 },
+                        initialParagraphIndex = {
+                            // A starting position, read once, so its later changes must not recompose the page.
+                            val state = chapterContentVM.state.value
+                            if (pageIndex == state.currentChapterIndex) state.firstVisibleItemIndex else 0
+                        },
                         isCurrentChapter = { pageIndex == pagerState.currentPage },
+                        canBuildContent = {
+                            !pagerState.isScrollInProgress ||
+                                pagerState.layoutInfo.visiblePagesInfo.any { it.index == pageIndex }
+                        },
                         currentChapter = { pageIndex },
-                        chapterUiState = { bookContentDataState.chapterStates[pageIndex] ?: UiState.Empty },
                         onListStateLoaded = { loadedState ->
                             lazyListStates[pageIndex] = loadedState
                         },

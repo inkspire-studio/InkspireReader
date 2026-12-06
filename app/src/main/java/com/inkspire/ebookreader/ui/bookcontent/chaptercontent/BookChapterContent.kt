@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -54,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -82,12 +84,14 @@ import com.inkspire.ebookreader.ui.bookcontent.common.LocalCombineActions
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalDataViewModel
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalStylingViewModel
 import com.inkspire.ebookreader.ui.bookcontent.common.LocalTTSViewModel
+import com.inkspire.ebookreader.ui.bookcontent.common.collectSelectedAsState
 import com.inkspire.ebookreader.ui.bookcontent.content.ChapterContent
 import com.inkspire.ebookreader.ui.bookcontent.root.BookContentDataAction
 import com.inkspire.ebookreader.ui.composable.MyLoadingAnimation
 import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 import com.inkspire.ebookreader.util.BookImporter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -96,8 +100,8 @@ fun BookChapterContent(
     bookInfoProvider: () -> Book,
     initialParagraphIndex: () -> Int,
     currentChapter: () -> Int,
-    chapterUiState: () -> UiState<Chapter>,
     isCurrentChapter: () -> Boolean,
+    canBuildContent: () -> Boolean,
     onListStateLoaded: (LazyListState) -> Unit,
     onDispose: () -> Unit
 ) {
@@ -110,8 +114,10 @@ fun BookChapterContent(
 
     val stylingState by stylingVM.state.collectAsStateWithLifecycle()
     val autoScrollState by autoScrollVM.state.collectAsStateWithLifecycle()
-    val ttsPlaybackState by ttsVM.state.collectAsStateWithLifecycle()
-    val bookChapterContentState by chapterContentVM.state.collectAsStateWithLifecycle()
+    // These two change on every chapter turn, paragraph spoken and paragraph scrolled past, so composition reads only parts of
+    // them, through collectSelectedAsState; the whole states are read in effects and callbacks.
+    val ttsPlaybackState = ttsVM.state.collectAsStateWithLifecycle()
+    val bookChapterContentState = chapterContentVM.state.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,7 +130,20 @@ fun BookChapterContent(
         dataVM.onAction(BookContentDataAction.LoadChapter(currentChapter()))
     }
 
-    when (val uiState =  chapterUiState()) {
+    val page = currentChapter()
+    val chapterState by dataVM.state.collectSelectedAsState { it.chapterStates[page] ?: UiState.Empty }
+
+    // A page the pager composes mid-swipe beside the visible ones is built once the pager settles, so that building it does
+    // not cost frames of the swipe; until then it is blank, which is not seen. It is built at once if it comes into view.
+    var isContentAllowed by remember { mutableStateOf(Snapshot.withoutReadObservation { canBuildContent() }) }
+    if (!isContentAllowed) {
+        LaunchedEffect(Unit) {
+            snapshotFlow { canBuildContent() }.first { it }
+            isContentAllowed = true
+        }
+    }
+
+    when (val uiState = if (isContentAllowed) chapterState else UiState.None) {
         is UiState.None -> {
 
         }
@@ -157,35 +176,24 @@ fun BookChapterContent(
             val listState = rememberLazyListState(
                 initialFirstVisibleItemIndex = initialParagraphIndex()
             )
-            val isModeActive = ttsPlaybackState.isActivated || autoScrollState.isActivated
+            val currentTTSState by ttsPlaybackState
+            val isTTSActivated by ttsVM.state.collectSelectedAsState { it.isActivated }
+            val ttsParagraphIndex by ttsVM.state.collectSelectedAsState { it.paragraphIndex }
+            val ttsHighlightedParagraph by ttsVM.state.collectSelectedAsState { if (it.isActivated) it.paragraphIndex else -1 }
+            val isModeActive = isTTSActivated || autoScrollState.isActivated
 
             val currentAutoScrollState by rememberUpdatedState(autoScrollState)
-            val currentContentState by rememberUpdatedState(bookChapterContentState)
-            val currentTTSState by rememberUpdatedState(ttsPlaybackState)
+            val currentContentState by bookChapterContentState
+            // Derived, so that turning the page recomposes only the two pages whose answer changes.
+            val isCurrent by remember { derivedStateOf { isCurrentChapter() } }
 
-            val isAtBottom by remember {
-                derivedStateOf {
-                    !listState.canScrollForward && listState.layoutInfo.totalItemsCount > 0
-                }
-            }
-            val text by remember {
-                derivedStateOf {
-                    if (isCurrentChapter())
-                        "${currentContentState.lastVisibleItemIndex} / ${paragraphs.size}"
-                    else
-                        ""
-                }
-            }
-            val enableUndoButton by remember { derivedStateOf { currentContentState.enableUndoButton } }
-            val currentChapterIndex by remember {
-                derivedStateOf {
-                    if (isCurrentChapter())
-                        currentContentState.currentChapterIndex
-                    else
-                        -1
-                }
-            }
-            val screenHeight by remember { derivedStateOf { currentContentState.screenHeight } }
+            // Followed off composition: the list's layout info changes on every measure.
+            val isAtBottom by remember(listState) {
+                snapshotFlow { !listState.canScrollForward && listState.layoutInfo.totalItemsCount > 0 }
+            }.collectAsState(initial = false)
+            val lastVisibleItemIndex = chapterContentVM.state.collectSelectedAsState { it.lastVisibleItemIndex }
+            val enableUndoButton by chapterContentVM.state.collectSelectedAsState { it.enableUndoButton }
+            val screenHeight by chapterContentVM.state.collectSelectedAsState { it.screenHeight }
             val totalChapter by remember { derivedStateOf { bookInfoProvider().totalChapter } }
             val chapterIndex by remember { derivedStateOf { "${currentChapter() + 1} / $totalChapter" } }
 
@@ -201,7 +209,7 @@ fun BookChapterContent(
                 }
             }
 
-            LaunchedEffect(listState, isCurrentChapter()) {
+            LaunchedEffect(listState, isCurrent) {
                 snapshotFlow { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.index }
                     .collect { index ->
                         if (isCurrentChapter() && index != null) {
@@ -210,7 +218,7 @@ fun BookChapterContent(
                         }
                     }
             }
-            LaunchedEffect(listState, isCurrentChapter()) {
+            LaunchedEffect(listState, isCurrent) {
                 snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
                     .collect { index ->
                         if (isCurrentChapter() && index != null) {
@@ -258,7 +266,7 @@ fun BookChapterContent(
 
             LaunchedEffect(
                 currentChapter(),
-                isCurrentChapter(),
+                isCurrent,
                 currentAutoScrollState.autoScrollPreferences.delayTimeAtStart,
             ) {
                 if (isCurrentChapter() && currentAutoScrollState.isActivated) {
@@ -276,7 +284,7 @@ fun BookChapterContent(
                 currentAutoScrollState.autoScrollPreferences.speed,
                 screenHeight,
                 isAtBottom,
-                isCurrentChapter(),
+                isCurrent,
                 currentChapter()
             ) {
                 if (isCurrentChapter() && currentAutoScrollState.isActivated && !currentAutoScrollState.isPaused) {
@@ -308,9 +316,9 @@ fun BookChapterContent(
             }
 
             LaunchedEffect(
-                isCurrentChapter(),
-                currentTTSState.isActivated,
-                currentTTSState.paragraphIndex
+                isCurrent,
+                isTTSActivated,
+                ttsParagraphIndex
             ) {
                 if (!isCurrentChapter() || !currentTTSState.isActivated) return@LaunchedEffect
 
@@ -471,11 +479,14 @@ fun BookChapterContent(
                         key = { index, _ -> index }
                     ) { index, paragraph ->
                         val highlightsForParagraph = chapterData.highlights[index] ?: emptyList()
+                        val isTTSHighlighted by remember(index) {
+                            derivedStateOf { isCurrentChapter() && ttsHighlightedParagraph == index }
+                        }
                         ChapterContent(
                             index = index,
                             paragraph = paragraph,
-                            currentChapterIndex = { currentChapterIndex },
-                            isTTSHighlightProvider = { isCurrentChapter() && currentTTSState.isActivated && currentTTSState.paragraphIndex == index },
+                            currentChapterIndex = { if (isCurrentChapter()) currentContentState.currentChapterIndex else -1 },
+                            isTTSHighlightProvider = { isTTSHighlighted },
                             highlights = { highlightsForParagraph },
                             onRequestScrollToOffset = { lineBottomY ->
                                 coroutineScope.launch {
@@ -542,40 +553,57 @@ fun BookChapterContent(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight()
-                        .background(color = stylingState.containerColor),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        modifier = Modifier
-                            .padding(
-                                PaddingValues(
-                                    start = WindowInsets.systemBars
-                                        .union(WindowInsets.displayCutout)
-                                        .only(WindowInsetsSides.Start)
-                                        .asPaddingValues()
-                                        .calculateStartPadding(LayoutDirection.Ltr),
-                                    bottom = WindowInsets.systemBars
-                                        .only(WindowInsetsSides.Bottom)
-                                        .asPaddingValues()
-                                        .calculateBottomPadding()
-                                )
-                            )
-                            .padding(start = 4.dp, end = 4.dp),
-                        text = text,
-                        style = TextStyle(
-                            color = stylingState.stylePreferences.textColor,
-                            textAlign = TextAlign.Right,
-                            fontFamily = stylingState.fontFamilies[stylingState.stylePreferences.fontFamily],
-                        ),
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                MyChapterProgress(
+                    progressProvider = {
+                        if (isCurrentChapter()) "${lastVisibleItemIndex.value} / ${paragraphs.size}" else ""
+                    },
+                    stylingState = stylingState,
+                )
             }
         }
+    }
+}
+
+/**
+ * The bar under a chapter showing how far into it the reader is. Its own composable so that the progress, which changes on
+ * every paragraph scrolled past, recomposes only this bar.
+ */
+@Composable
+private fun MyChapterProgress(
+    progressProvider: () -> String,
+    stylingState: StylingState,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .wrapContentHeight()
+            .background(color = stylingState.containerColor),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            modifier = Modifier
+                .padding(
+                    PaddingValues(
+                        start = WindowInsets.systemBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Start)
+                            .asPaddingValues()
+                            .calculateStartPadding(LayoutDirection.Ltr),
+                        bottom = WindowInsets.systemBars
+                            .only(WindowInsetsSides.Bottom)
+                            .asPaddingValues()
+                            .calculateBottomPadding()
+                    )
+                )
+                .padding(start = 4.dp, end = 4.dp),
+            text = progressProvider(),
+            style = TextStyle(
+                color = stylingState.stylePreferences.textColor,
+                textAlign = TextAlign.Right,
+                fontFamily = stylingState.fontFamilies[stylingState.stylePreferences.fontFamily],
+            ),
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -608,3 +636,4 @@ private fun MyChapterEndButton(
         )
     }
 }
+

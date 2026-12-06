@@ -26,6 +26,8 @@ import com.inkspire.ebookreader.service.TTSService
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.htmlTagPattern
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.linkPattern
 import com.inkspire.ebookreader.util.StoredText
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -33,8 +35,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -356,19 +358,28 @@ class TTSViewModel(
 
     private suspend fun loadChapterData(chapterIndex: Int, autoPlay: Boolean) {
         chapterEdits?.cancel()
+        // Prepared off the main thread: it runs on every page turn, over every paragraph of the chapter, with regexes.
         val chapters = contentUseCase.getChapterContentFlow(bookInfo.id, chapterIndex)
-        val ch = chapters.first() ?: return
-        currentChapterTitle = ch.chapterTitle
-        val contentToRead = speakableText(ch.content)
+            .map { chapter -> chapter?.let { it.chapterTitle to speakableText(it.content) } }
+            .flowOn(Dispatchers.Default)
+        // One collection serves both the load and later edits, so the chapter is read and prepared once.
+        val loaded = CompletableDeferred<Pair<String, List<String>>?>()
+        chapterEdits = viewModelScope.launch {
+            try {
+                chapters.collect { chapter ->
+                    if (!loaded.isCompleted) loaded.complete(chapter)
+                    else if (chapter != null) applyChapterEdit(chapter.first, chapter.second)
+                }
+            } finally {
+                // A newer load cancelled this one before the chapter arrived: the wait below ends too.
+                loaded.cancel()
+            }
+        }
+        val (title, contentToRead) = loaded.await() ?: return
+        currentChapterTitle = title
         _state.update { it.copy(chapterText = contentToRead) }
         ttsManager.updateChapter(contentToRead)
         refreshAllMediaItemsMetadata()
-
-        // Cancelled again here: another load may have started while this one waited for the database.
-        chapterEdits?.cancel()
-        chapterEdits = viewModelScope.launch {
-            chapters.filterNotNull().collect { edited -> applyChapterEdit(edited.chapterTitle, speakableText(edited.content)) }
-        }
 
         contentUseCase.saveBookInfoChapterIndex(bookInfo.id, chapterIndex)
         if (autoPlay && _state.value.isActivated) {
