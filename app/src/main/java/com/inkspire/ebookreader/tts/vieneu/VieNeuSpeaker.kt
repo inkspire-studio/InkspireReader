@@ -4,14 +4,25 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.util.Log
+import com.inkspire.ebookreader.tts.vieneu.turbo.VieNeuTurboSynthesizer
+import com.inkspire.ebookreader.tts.vieneu.turbo.VieNeuTurboVoice
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Reads paragraphs aloud with VieNeu-TTS: one thread generates chunks ahead while another plays them through an
- * [AudioTrack], so that, generation being faster than speech, playback never waits after the first chunk.
+ * Reads paragraphs aloud with VieNeu-TTS v3 Turbo: one thread generates each chunk's codec frames, a second decodes them
+ * into samples while the first goes on with the next chunk, and a third plays them through an [AudioTrack]. Only with
+ * the two overlapping does the model keep up with speech on a weak phone, and only just, so playback starts once
+ * [START_BUFFER_SECONDS] of audio is ready: otherwise a short first chunk followed by a long one stalls.
  *
  * Generation runs on past the paragraph being read into the next ones, but playback stops at each paragraph's end, reports
  * it through [Listener.onParagraphDone] and waits for [speak] to be called for the next paragraph: the reader decides what
@@ -34,7 +45,7 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
     }
 
     private sealed interface Item {
-        class Audio(val paragraph: Int, val chunk: VieNeuChunk, val samples: FloatArray) : Item
+        class Audio(val paragraph: Int, val chunk: VieNeuChunk, val samples: Future<FloatArray>) : Item
         class ParagraphEnd(val paragraph: Int) : Item
         data object End : Item
     }
@@ -45,22 +56,45 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
         val queue = LinkedBlockingQueue<Item>(QUEUE_AHEAD)
         val continueWith = LinkedBlockingQueue<Int>()
 
+        /** Seconds of audio finished so far, which playback waits on before it starts. */
+        @Volatile
+        var readySeconds = 0f
+            private set
+
+        @Synchronized
+        fun addReady(seconds: Float) {
+            readySeconds += seconds
+        }
+
+        @Volatile
+        var generated = false
+
         @Volatile
         var awaiting: Int = -1
     }
 
-    val voices: List<VieNeuVoice> by lazy { VieNeuVoice.presets(context.assets) }
+    val voices: List<VieNeuTurboVoice> by lazy { VieNeuTurboVoice.presets(context.assets) }
 
     @Volatile
-    var voice: VieNeuVoice? = null
+    var voice: VieNeuTurboVoice? = null
 
-    /** Speaking rate: 1 is the voice's own, 2 twice as fast. */
+    /**
+     * Speaking rate: 1 is the voice's own, 2 twice as fast. The model has no speed of its own, so playback is stretched,
+     * which keeps the pitch.
+     */
     @Volatile
     var speed: Float = 1f
+        set(value) {
+            field = value
+            synchronized(lock) { track?.let { applyPlaybackSpeed(it) } }
+        }
 
     private val lock = Any()
     private var session: Session? = null
-    private var synthesizer: VieNeuSynthesizer? = null
+    private var synthesizer: VieNeuTurboSynthesizer? = null
+    /** Each voice's [VieNeuTurboSynthesizer.anchor], by name, computed once per loaded model. */
+    private val anchors = HashMap<String, FloatArray>()
+    private var decoder: ExecutorService? = null
     private var g2p: SeaG2p? = null
     private var chunker: VieNeuChunker? = null
     private var track: AudioTrack? = null
@@ -107,7 +141,7 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
         session = null
     }
 
-    /** Stops speaking and frees the model, some 300 MB. The next [speak] loads it again. */
+    /** Stops speaking and frees the model, some 300 to 400 MB. The next [speak] loads it again. */
     fun release() {
         synchronized(lock) {
             stopLocked()
@@ -115,8 +149,11 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
             track = null
         }
         synchronized(this) {
+            decoder?.shutdownNow()
+            decoder = null
             synthesizer?.close()
             synthesizer = null
+            anchors.clear()
             g2p?.close()
             g2p = null
             chunker = null
@@ -125,23 +162,40 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
 
     private fun generate(session: Session) {
         try {
+            generateLocked(session)
+        } finally {
+            session.generated = true
+        }
+    }
+
+    private fun generateLocked(session: Session) {
+        try {
             synchronized(this) {
-                val directory = VieNeuModel.directory(context)
-                val g2p = g2p ?: SeaG2p(java.io.File(directory, VieNeuModel.DICTIONARY)).also { g2p = it }
+                val g2p = g2p ?: SeaG2p(VieNeuModel.dictionary(context)).also { g2p = it }
                 val chunker = chunker ?: VieNeuChunker({ g2p.normalize(it) }, { SeaG2p.puncNorm(it) }).also { chunker = it }
-                val synthesizer = synthesizer
-                    ?: VieNeuSynthesizer(directory, VieNeuVoice.nullVoice(context.assets)).also { synthesizer = it }
+                val synthesizer = synthesizer ?: VieNeuTurboSynthesizer(VieNeuModel.directory(context)).also { synthesizer = it }
+                val decoder = decoder ?: Executors.newSingleThreadExecutor { Thread(it, "VieNeu-decode") }.also { decoder = it }
                 val voice = voice ?: voices.first()
-                val speed = speed
+                val anchor = anchors.getOrPut(voice.name) { synthesizer.anchor(voice) }
                 for (p in session.first until session.paragraphs.size) {
                     val from = if (p == session.first) session.fromOffset else 0
                     for (chunk in chunker.chunk(session.paragraphs[p], from)) {
                         if (session.cancelled.get()) return
-                        val key = "${System.identityHashCode(session.paragraphs)}|$p|${chunk.start}|${voice.name}|$speed"
-                        val samples = synchronized(recent) { recent[key] }
-                            ?: synthesizer.synthesize(g2p.phonemize(chunk.text), voice, speed) { session.cancelled.get() }
-                        if (session.cancelled.get()) return
-                        synchronized(recent) { recent[key] = samples }
+                        val key = "${System.identityHashCode(session.paragraphs)}|$p|${chunk.start}|${voice.name}"
+                        val cached = synchronized(recent) { recent[key] }
+                        val samples: Future<FloatArray> = if (cached != null) {
+                            session.addReady(cached.size.toFloat() / SAMPLE_RATE)
+                            CompletableFuture.completedFuture(cached)
+                        } else {
+                            val frames = synthesizer.generate(g2p.phonemize(chunk.text), voice, anchor) { session.cancelled.get() }
+                            if (session.cancelled.get()) return
+                            decoder.submit<FloatArray> {
+                                val out = synthesizer.decode(frames)
+                                if (out.isNotEmpty()) synchronized(recent) { recent[key] = out }
+                                session.addReady(out.size.toFloat() / SAMPLE_RATE)
+                                out
+                            }
+                        }
                         if (!offer(session, Item.Audio(p, chunk, samples))) return
                     }
                     if (!offer(session, Item.ParagraphEnd(p))) return
@@ -167,23 +221,30 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
 
     private fun play(session: Session) {
         val track = synchronized(lock) { track ?: createTrack().also { track = it } }
-        var previous: Item.Audio? = null
+        var previous: FloatArray? = null
+        var previousPause = 0f
+        var started = false
         try {
             while (!session.cancelled.get()) {
                 val item = session.queue.poll(POLL_MS, TimeUnit.MILLISECONDS) ?: continue
                 when (item) {
                     is Item.Audio -> {
+                        if (!started) {
+                            awaitStartBuffer(session)
+                            started = true
+                        }
+                        val samples = await(session, item.samples) ?: return
+                        if (samples.isEmpty()) continue
                         if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                         previous?.let {
-                            val pad = VieNeuAudio.pauseSamples(
-                                it.samples, item.samples, VieNeuSynthesizer.SAMPLE_RATE, it.chunk.pauseSeconds
-                            )
+                            val pad = VieNeuAudio.pauseSamples(it, samples, SAMPLE_RATE, previousPause)
                             if (!write(session, track, FloatArray(pad))) return
                         }
                         if (session.cancelled.get()) return
                         listener.onChunkStart(item.paragraph, item.chunk.start, item.chunk.end)
-                        if (!write(session, track, item.samples)) return
-                        previous = item
+                        if (!write(session, track, samples)) return
+                        previous = samples
+                        previousPause = item.chunk.pauseSeconds
                     }
 
                     is Item.ParagraphEnd -> {
@@ -201,6 +262,33 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
         }
     }
 
+    /**
+     * Waits until [START_BUFFER_SECONDS] of audio are ready, generation has ended, or the queue is full, so that generation
+     * cannot be waiting on playback while playback waits on it.
+     */
+    private fun awaitStartBuffer(session: Session) {
+        while (!session.cancelled.get() && session.readySeconds < START_BUFFER_SECONDS && !session.generated &&
+            session.queue.remainingCapacity() > 0
+        ) {
+            Thread.sleep(BUFFER_POLL_MS)
+        }
+    }
+
+    /** The finished samples of [future]; null when the session was cancelled meanwhile or finishing them failed. */
+    private fun await(session: Session, future: Future<FloatArray>): FloatArray? {
+        while (!session.cancelled.get()) {
+            try {
+                return future.get(POLL_MS, TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+            } catch (e: ExecutionException) {
+                Log.e(TAG, "decoding failed", e)
+                if (!session.cancelled.getAndSet(true)) listener.onError(e.cause ?: e)
+                return null
+            }
+        }
+        return null
+    }
+
     /** Writes [samples] in slices of [SLICE] so that a stop is heard within one slice. False when cancelled. */
     private fun write(session: Session, track: AudioTrack, samples: FloatArray): Boolean {
         var offset = 0
@@ -215,14 +303,13 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
     }
 
     private fun createTrack(): AudioTrack {
+        val sampleRate = SAMPLE_RATE
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setSampleRate(VieNeuSynthesizer.SAMPLE_RATE)
+            .setSampleRate(sampleRate)
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
-        val minBuffer = AudioTrack.getMinBufferSize(
-            VieNeuSynthesizer.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT
-        )
+        val minBuffer = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -234,17 +321,28 @@ class VieNeuSpeaker(private val context: Context, private val listener: Listener
             .setBufferSizeInBytes(minBuffer * 2)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+            .also { applyPlaybackSpeed(it) }
+    }
+
+    /** Stretches [track] to [speed]. */
+    private fun applyPlaybackSpeed(track: AudioTrack) {
+        val speed = speed
+        runCatching { track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f) }
+            .onFailure { Log.w(TAG, "cannot play at speed $speed", it) }
     }
 
     private companion object {
         const val TAG = "VieNeuSpeaker"
+        const val SAMPLE_RATE = VieNeuTurboSynthesizer.SAMPLE_RATE
+        const val START_BUFFER_SECONDS = 4f
 
-        /** Chunks generated ahead of the one playing. Each is a few hundred KB. */
-        const val QUEUE_AHEAD = 2
+        /** Chunks generated ahead of the one playing. Each is a few hundred KB, up to about 1 MB. */
+        const val QUEUE_AHEAD = 3
         const val RECENT_CHUNKS = 4
         const val POLL_MS = 100L
+        const val BUFFER_POLL_MS = 50L
 
-        /** 100 ms of audio. */
-        const val SLICE = VieNeuSynthesizer.SAMPLE_RATE / 10
+        /** Samples per write: 50 ms. */
+        const val SLICE = 2_400
     }
 }

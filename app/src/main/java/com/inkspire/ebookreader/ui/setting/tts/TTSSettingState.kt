@@ -2,7 +2,7 @@ package com.inkspire.ebookreader.ui.setting.tts
 
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
-import com.inkspire.ebookreader.tts.vieneu.VieNeuVoice
+import com.inkspire.ebookreader.tts.vieneu.turbo.VieNeuTurboVoice
 import androidx.compose.runtime.Immutable
 import com.inkspire.ebookreader.ui.setting.tts.common.TTSSettingScreenType
 import java.util.Locale
@@ -21,6 +21,8 @@ data class TTSSettingState(
     /** How much of VieNeu's download is done, 0 to 1, while it runs; null otherwise. */
     val vieNeuDownloadProgress: Float? = null,
     val vieNeuDownloadFailed: Boolean = false,
-    val vieNeuVoices: List<VieNeuVoice> = emptyList(),
+    /** What downloading VieNeu would fetch: less than all of it on a phone that kept the dictionary of an earlier model. */
+    val vieNeuMissingBytes: Long = 0,
+    val vieNeuVoices: List<VieNeuTurboVoice> = emptyList(),
     val selectedScreenType: TTSSettingScreenType = TTSSettingScreenType.NORMAL_SETTING
 )

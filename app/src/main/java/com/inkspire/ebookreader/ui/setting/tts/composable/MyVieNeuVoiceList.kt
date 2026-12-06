@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.inkspire.ebookreader.R
-import com.inkspire.ebookreader.tts.vieneu.VieNeuVoice
+import com.inkspire.ebookreader.tts.vieneu.turbo.VieNeuTurboVoice
 import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 
 /**
@@ -29,10 +29,10 @@ import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
  */
 @Composable
 fun MyVieNeuVoiceList(
-    voices: List<VieNeuVoice>,
+    voices: List<VieNeuTurboVoice>,
     selectedVoice: String,
     stylingState: StylingState?,
-    onVoiceClick: (VieNeuVoice) -> Unit,
+    onVoiceClick: (VieNeuTurboVoice) -> Unit,
 ) {
     val textColor = stylingState?.stylePreferences?.textColor ?: MaterialTheme.colorScheme.onSurfaceVariant
     val fontFamily = stylingState?.fontFamilies?.get(stylingState.stylePreferences.fontFamily)

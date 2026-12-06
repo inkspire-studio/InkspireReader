@@ -48,6 +48,7 @@ class TTSSettingViewModel(
                 it.copy(
                     vieNeuSupported = true,
                     vieNeuInstalled = ttsManager.isVieNeuInstalled(),
+                    vieNeuMissingBytes = VieNeuModel.missingBytes(application),
                     vieNeuVoices = ttsManager.vieNeuVoices()
                 )
             }
@@ -71,7 +72,8 @@ class TTSSettingViewModel(
             it.copy(
                 vieNeuDownloadProgress = progress,
                 vieNeuDownloadFailed = info?.state == WorkInfo.State.FAILED,
-                vieNeuInstalled = ttsManager.isVieNeuInstalled()
+                vieNeuInstalled = ttsManager.isVieNeuInstalled(),
+                vieNeuMissingBytes = VieNeuModel.missingBytes(application)
             )
         }
     }

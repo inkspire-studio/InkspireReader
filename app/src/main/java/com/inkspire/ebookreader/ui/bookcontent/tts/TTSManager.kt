@@ -7,7 +7,7 @@ import android.speech.tts.Voice
 import com.inkspire.ebookreader.domain.model.Book
 import com.inkspire.ebookreader.tts.vieneu.VieNeuModel
 import com.inkspire.ebookreader.tts.vieneu.VieNeuSpeaker
-import com.inkspire.ebookreader.tts.vieneu.VieNeuVoice
+import com.inkspire.ebookreader.tts.vieneu.turbo.VieNeuTurboVoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -166,10 +166,10 @@ class TTSManager(
     }
 
     /** VieNeu's preset voices, the default first. */
-    fun vieNeuVoices(): List<VieNeuVoice> = vieNeuSpeaker().voices
+    fun vieNeuVoices(): List<VieNeuTurboVoice> = vieNeuSpeaker().voices
 
     /** Uses the VieNeu voice called [name], or the default voice when there is none by that name. */
-    fun updateVieNeuVoice(name: String): VieNeuVoice {
+    fun updateVieNeuVoice(name: String): VieNeuTurboVoice {
         val speaker = vieNeuSpeaker()
         return (speaker.voices.find { it.name == name } ?: speaker.voices.first()).also { speaker.voice = it }
     }

@@ -22,8 +22,8 @@ Debug and release builds share the application ID but not the signing key, so `i
 release install. The development phone (Galaxy A07) runs the debug build. Uninstalling an app deletes its library, so never
 uninstall one, or swap a debug build for a release, without the owner saying so.
 
-`:app:testDebugUnitTest` covers EPUB parsing, CBZ and PDF planning, PDF text assembly, `TextMapper`, and VieNeu chunking and audio
-edges, and nothing else yet. It is not a green-or-red signal:
+`:app:testDebugUnitTest` covers EPUB parsing, CBZ and PDF planning, PDF text assembly, `TextMapper`, and VieNeu chunking, audio
+edges, tokenizer and frame limits, and nothing else yet. It is not a green-or-red signal:
 `ExampleUnitTest.testTruyenFullScraper` calls the live site, so it fails whenever that site is down.
 
 `keystore.properties` must exist or Gradle fails while configuring: `app/build.gradle.kts` casts its values to `String`
@@ -137,13 +137,16 @@ paragraphs. Image and music files are in `filesDir`, with their paths in the DB.
 through a `MediaController`. ExoPlayer plays the chosen music or `asset:///silent.mp3`, which keeps the session alive.
 
 **VieNeu is the on-device Vietnamese voice** (`tts/vieneu/`), chosen as the engine `vieneu` instead of an Android one. When it
-is the engine, `TTSManager` hands paragraphs to `VieNeuSpeaker`, which generates ahead on one thread and plays through an
-`AudioTrack` on another, highlighting by chunk because the model gives no word timings. `VieNeuSynthesizer` runs VieNeu-TTS v3
-Nano's four ONNX graphs on ONNX Runtime; text becomes phonemes through sea-g2p, a Rust library behind the JNI crate in
-`native/sea-g2p-jni`. Its `.so` is committed for arm64-v8a only, so only that crate's `build.sh` needs Rust and cargo-ndk;
-other ABIs do not offer VieNeu. The model and dictionary, about 345 MB, are not in the APK: `VieNeuDownloadWorker` fetches
-the pinned, hash-checked files in `VieNeuModel` into `filesDir/vieneu`. The voices are assets, made by
-`tools/vieneu/export_voices.py`.
+is the engine, `TTSManager` hands paragraphs to `VieNeuSpeaker`, which generates codec frames on one thread, decodes them on a
+second while the next chunk generates, and plays through an `AudioTrack` on a third, highlighting by chunk because the model
+gives no word timings. `turbo/VieNeuTurboSynthesizer` runs VieNeu-TTS v3 Turbo's int8 ONNX graphs on ONNX Runtime, with the
+output heads built in memory from `vieneu_v3_heads.npz` (`TurboHeads`); it only just keeps up with speech on a weak phone, so
+playback waits for 4 s of audio before it starts, and the codec stays fp32 because int8 audibly hurts it. Text becomes phonemes
+through sea-g2p, a Rust library behind the JNI crate in `native/sea-g2p-jni`. Its `.so` is committed for arm64-v8a only, so
+only that crate's `build.sh` needs Rust and cargo-ndk; other ABIs do not offer VieNeu. The model and dictionary, about 273 MB,
+are not in the APK: `VieNeuDownloadWorker` fetches the pinned, hash-checked files in `VieNeuModel` into `filesDir/vieneu`.
+The voices are assets, made by `tools/vieneu/export_turbo_voices.py`. `TurboBenchmarkReceiver` (debug only) logs real-time
+factor and stalls on a test passage.
 
 **DI** is `di/KoinModule.kt`, started in `App.kt`: `viewModelOf(::X)`, or `viewModel { X(bookId = it.get()) }` for runtime
 parameters; `factoryOf` for use cases; `singleOf(...).bind<>()` for repositories.

@@ -1,0 +1,129 @@
+{
+ "voices": [
+  {
+   "name": "Hải Đăng",
+   "description": "Nam · Bắc · Phong cách tự nhiên",
+   "frames": 68
+  },
+  {
+   "name": "Adam bựa",
+   "description": "Nam · Bắc · Phong cách tự nhiên",
+   "frames": 91
+  },
+  {
+   "name": "Trúc Ly",
+   "description": "Nữ · Bắc · Phong cách tự nhiên",
+   "frames": 59
+  },
+  {
+   "name": "Thiện Minh",
+   "description": "Nam · Bắc · Phong cách kể chuyện",
+   "frames": 53
+  },
+  {
+   "name": "Mai Anh",
+   "description": "Nữ · Bắc · Phong cách tin tức",
+   "frames": 73
+  },
+  {
+   "name": "Thùy Dung",
+   "description": "Nữ · Nam · Phong cách tin tức",
+   "frames": 54
+  },
+  {
+   "name": "Thiền Tâm Đức",
+   "description": "Nam · Bắc · Phong cách kể chuyện",
+   "frames": 98
+  },
+  {
+   "name": "Ngọc Huyền",
+   "description": "Nữ · Bắc · Giọng đọc tự nhiên",
+   "frames": 63
+  },
+  {
+   "name": "Quang Sơn",
+   "description": "Nam · Trung · Phong cách tự nhiên",
+   "frames": 43
+  },
+  {
+   "name": "Ngọc Trân",
+   "description": "Nữ · Trung · Phong cách tự nhiên",
+   "frames": 45
+  },
+  {
+   "name": "Minh Đức",
+   "description": "Nam · Bắc · Phong cách tin tức",
+   "frames": 50
+  },
+  {
+   "name": "Phạm Tuyên",
+   "description": "Nam · Bắc · Phong cách tự nhiên",
+   "frames": 62
+  },
+  {
+   "name": "Thái Sơn",
+   "description": "Nam · Nam · Phong cách kể chuyện",
+   "frames": 49
+  },
+  {
+   "name": "Xuân Vĩnh",
+   "description": "Nam · Bắc · Phong cách tự nhiên",
+   "frames": 12
+  },
+  {
+   "name": "Thanh Bình",
+   "description": "Nam · Bắc · Phong cách kể chuyện",
+   "frames": 42
+  },
+  {
+   "name": "Ngọc Linh",
+   "description": "Nữ · Bắc · Phong cách kể chuyện",
+   "frames": 58
+  },
+  {
+   "name": "Đoan Trang",
+   "description": "Nữ · Bắc · Phong cách tự nhiên",
+   "frames": 57
+  },
+  {
+   "name": "Thục Đoan",
+   "description": "Nữ · Nam · Phong cách kể chuyện",
+   "frames": 39
+  },
+  {
+   "name": "Minh Triết",
+   "description": "Nam · Nam · Phong cách tin tức",
+   "frames": 56
+  },
+  {
+   "name": "Mỹ Duyên",
+   "description": "Nữ · Nam · Phong cách đọc truyện",
+   "frames": 74
+  },
+  {
+   "name": "Quỳnh Anh",
+   "description": "Nữ · Bắc · Phong cách đọc truyện",
+   "frames": 70
+  },
+  {
+   "name": "Đức Trí",
+   "description": "Nam · Nam · Phong cách đọc truyện",
+   "frames": 76
+  },
+  {
+   "name": "Kim Thanh",
+   "description": "Nữ · Nam · Phong cách đọc truyện",
+   "frames": 72
+  },
+  {
+   "name": "Adam",
+   "description": "Nam · Nam · Giọng đọc tự nhiên",
+   "frames": 38
+  },
+  {
+   "name": "Quốc Tuấn",
+   "description": "Nam · Bắc · Phong cách tự nhiên",
+   "frames": 57
+  }
+ ]
+}

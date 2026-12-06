@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Benchmark of VieNeu v3 Turbo, started over adb; see TurboBenchmarkReceiver. -->
+        <receiver
+            android:name=".tts.vieneu.TurboBenchmarkReceiver"
+            android:exported="true" />
+    </application>
+</manifest>

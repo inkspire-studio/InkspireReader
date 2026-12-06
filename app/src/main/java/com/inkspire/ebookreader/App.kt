@@ -6,6 +6,7 @@ import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.google.firebase.remoteconfig.remoteConfig
 import com.google.firebase.remoteconfig.remoteConfigSettings
 import com.inkspire.ebookreader.di.KoinModule
+import com.inkspire.ebookreader.tts.vieneu.VieNeuModel
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import io.kotzilla.generated.monitoring
 import org.koin.android.ext.koin.androidContext
@@ -27,6 +28,7 @@ class App : Application() {
             )
         }
         PDFBoxResourceLoader.init(this@App)
+        Thread({ VieNeuModel.removeObsolete(this) }, "VieNeu-cleanup").start()
         initRemoteConfig()
     }
 

@@ -27,7 +27,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.inkspire.ebookreader.R
-import com.inkspire.ebookreader.tts.vieneu.VieNeuModel
 import com.inkspire.ebookreader.ui.bookcontent.styling.StylingState
 
 /**
@@ -161,6 +160,7 @@ fun MyVieNeuEngineRow(
     isInstalled: Boolean,
     downloadProgress: Float?,
     downloadFailed: Boolean,
+    missingBytes: Long,
     stylingState: StylingState?,
     onClick: () -> Unit,
 ) {
@@ -200,7 +200,7 @@ fun MyVieNeuEngineRow(
                         stringResource(R.string.tts_vieneu_downloading_fmt, (downloadProgress * 100).toInt())
                     isInstalled -> stringResource(R.string.tts_vieneu_ready)
                     downloadFailed -> stringResource(R.string.tts_vieneu_download_failed)
-                    else -> stringResource(R.string.tts_vieneu_download_fmt, (VieNeuModel.totalBytes / 1_000_000).toInt())
+                    else -> stringResource(R.string.tts_vieneu_download_fmt, (missingBytes / 1_000_000).toInt())
                 },
                 color = textColor.copy(alpha = 0.7f),
                 fontFamily = fontFamily,

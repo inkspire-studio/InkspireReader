@@ -478,6 +478,7 @@ fun TTSSetting(
                                                 isInstalled = state.vieNeuInstalled,
                                                 downloadProgress = state.vieNeuDownloadProgress,
                                                 downloadFailed = state.vieNeuDownloadFailed,
+                                                missingBytes = state.vieNeuMissingBytes,
                                                 stylingState = stylingState,
                                                 onClick = { viewModel.onAction(TTSSettingAction.PickVieNeu) }
                                             )

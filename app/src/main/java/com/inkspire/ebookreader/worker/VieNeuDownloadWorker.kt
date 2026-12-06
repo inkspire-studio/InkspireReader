@@ -28,7 +28,7 @@ import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
 /**
- * Downloads the VieNeu-TTS files listed in [VieNeuModel], about 345 MB, as a foreground job with a progress notification.
+ * Downloads the VieNeu-TTS files listed in [VieNeuModel], about 273 MB, as a foreground job with a progress notification.
  *
  * Each file goes to a `.part` file first, is checked against its SHA-256, and only then takes its real name, so a file in
  * place is always complete and [VieNeuModel.isInstalled] can go by size. A broken download resumes where it stopped, and a
