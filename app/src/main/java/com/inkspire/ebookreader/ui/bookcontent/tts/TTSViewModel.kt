@@ -26,12 +26,15 @@ import com.inkspire.ebookreader.service.TTSService
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.htmlTagPattern
 import com.inkspire.ebookreader.ui.bookcontent.common.ContentPattern.linkPattern
 import com.inkspire.ebookreader.util.StoredText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -74,6 +77,9 @@ class TTSViewModel(
 
     private lateinit var bookInfo: Book
     private var currentChapterTitle: String = ""
+
+    /** Follows the loaded chapter in the database, so that an edit reaches what is read aloud. */
+    private var chapterEdits: Job? = null
 
     private var mediaController: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -349,24 +355,48 @@ class TTSViewModel(
     }
 
     private suspend fun loadChapterData(chapterIndex: Int, autoPlay: Boolean) {
-        val chapter = contentUseCase.getChapterContent(bookInfo.id, chapterIndex)
-        chapter?.let { ch ->
-            currentChapterTitle = ch.chapterTitle
-            val contentToRead = ch.content.map { raw ->
-                val cleaned = htmlTagPattern.replace(raw, replacement = "")
-                if (linkPattern.containsMatchIn(cleaned)) " " else StoredText.decode(cleaned).trim()
-            }
-            _state.update { it.copy(chapterText = contentToRead) }
-            ttsManager.updateChapter(contentToRead)
-            refreshAllMediaItemsMetadata()
+        chapterEdits?.cancel()
+        val chapters = contentUseCase.getChapterContentFlow(bookInfo.id, chapterIndex)
+        val ch = chapters.first() ?: return
+        currentChapterTitle = ch.chapterTitle
+        val contentToRead = speakableText(ch.content)
+        _state.update { it.copy(chapterText = contentToRead) }
+        ttsManager.updateChapter(contentToRead)
+        refreshAllMediaItemsMetadata()
 
-            contentUseCase.saveBookInfoChapterIndex(bookInfo.id, chapterIndex)
-            if (autoPlay && _state.value.isActivated) {
-                _state.update { it.copy(isPaused = false) }
-                ttsManager.startReading(0)
-                mediaController?.play()
-            }
+        // Cancelled again here: another load may have started while this one waited for the database.
+        chapterEdits?.cancel()
+        chapterEdits = viewModelScope.launch {
+            chapters.filterNotNull().collect { edited -> applyChapterEdit(edited.chapterTitle, speakableText(edited.content)) }
         }
+
+        contentUseCase.saveBookInfoChapterIndex(bookInfo.id, chapterIndex)
+        if (autoPlay && _state.value.isActivated) {
+            _state.update { it.copy(isPaused = false) }
+            ttsManager.startReading(0)
+            mediaController?.play()
+        }
+    }
+
+    /**
+     * Takes in the loaded chapter's text after an edit, a find and replace, a newly hidden text or anything else that changed
+     * it. The database also re-emits it when another chapter changes, which is told apart by the text being the same.
+     */
+    private fun applyChapterEdit(title: String, text: List<String>) {
+        if (title != currentChapterTitle) {
+            currentChapterTitle = title
+            refreshAllMediaItemsMetadata()
+        }
+        val current = _state.value
+        if (text == current.chapterText) return
+        _state.update { it.copy(chapterText = text) }
+        ttsManager.replaceChapter(text, current.paragraphIndex, isSpeaking = current.isActivated && !current.isPaused)
+    }
+
+    /** The paragraphs as they are spoken: tags removed, `<` decoded, and an image as a blank so indexes still line up. */
+    private fun speakableText(content: List<String>): List<String> = content.map { raw ->
+        val cleaned = htmlTagPattern.replace(raw, replacement = "")
+        if (linkPattern.containsMatchIn(cleaned)) " " else StoredText.decode(cleaned).trim()
     }
 
     private fun connectToMediaService(isStartTTS: Boolean) {

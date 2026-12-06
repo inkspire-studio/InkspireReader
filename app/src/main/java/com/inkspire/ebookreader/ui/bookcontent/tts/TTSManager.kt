@@ -348,6 +348,20 @@ class TTSManager(
     fun updatePitch(pitch: Float) { tts.setPitch(pitch) }
     fun updateVoice(voice: Voice) { tts.voice = voice }
     fun updateChapter(chapter: List<String>) { chapterContent = chapter }
+
+    /**
+     * Replaces the text of the chapter being read, after an edit or a newly hidden text changed it. Paragraphs not yet reached
+     * are read from the new text when they come. When the paragraph at [paragraphIndex] itself changed, the place reached in it
+     * means nothing in the new text, so it is read again from its start: at once if [isSpeaking], otherwise on resume.
+     */
+    fun replaceChapter(chapter: List<String>, paragraphIndex: Int, isSpeaking: Boolean) {
+        val paragraphChanged = chapterContent.getOrNull(paragraphIndex) != chapter.getOrNull(paragraphIndex)
+        chapterContent = chapter
+        if (!paragraphChanged) return
+        paragraphOffset = 0
+        lastWordStartInSegment = 0
+        if (isSpeaking) startReading(paragraphIndex)
+    }
     fun updateBookInfo(bookInfo: Book) { this.bookInfo = bookInfo }
     fun getTTS(): TextToSpeech { return tts }
     fun getIsTTSActivated(): Boolean = this.isActivated
